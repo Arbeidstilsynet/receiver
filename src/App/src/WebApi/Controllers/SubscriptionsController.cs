@@ -64,7 +64,8 @@ public class SubscriptionsController(
     /// <response code="404">No consumer with the given name exists.</response>
     /// <response code="409">The new name is already taken.</response>
     [HttpPost("{consumerName}/rename")]
-    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType<ConsumerManifest>(StatusCodes.Status200OK)]
+    [ProducesResponseType<string>(StatusCodes.Status400BadRequest, "text/plain")]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult<ConsumerManifest>> RenameSubscription(

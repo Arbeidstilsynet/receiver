@@ -230,18 +230,32 @@ internal class SubscriptionService(
         var altinnConnection = await subscriptionsRepository.GetActiveAltinnSubscription(
             altinnAppId
         );
-        if (altinnConnection?.SubscriptionId != null)
+        if (altinnConnection?.SubscriptionId is not { } subscriptionId)
         {
-            var successful = await altinnService.UnsubscribeAltinnApplication(
-                (int)altinnConnection.SubscriptionId
-            );
-            if (!successful && domainConfiguration.Value.RequireAltinnDeletionOnUnsubscribe)
-            {
-                throw new ArgumentException(
-                    $"No entity found for the given id: {(int)altinnConnection.SubscriptionId}. Could not unsubscribe from altinn."
-                );
-            }
+            return;
         }
+
+        var successful = await altinnService.UnsubscribeAltinnApplication(subscriptionId);
+        if (successful || !domainConfiguration.Value.RequireAltinnDeletionOnUnsubscribe)
+        {
+            return;
+        }
+
+        // A subscription that no longer exists in Altinn (e.g. removed by an earlier, partially
+        // failed attempt) counts as unsubscribed, so retries can continue.
+        if (await altinnService.GetAltinnRegistrationById(subscriptionId) == null)
+        {
+            logger.LogInformation(
+                "Altinn subscription {AltinnSubscriptionId} for {AppId} no longer exists, treating it as unsubscribed.",
+                subscriptionId,
+                altinnAppId
+            );
+            return;
+        }
+
+        throw new ArgumentException(
+            $"Could not unsubscribe from altinn subscription with id: {subscriptionId}."
+        );
     }
 }
 

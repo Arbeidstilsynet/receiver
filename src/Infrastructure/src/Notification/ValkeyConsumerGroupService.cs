@@ -68,6 +68,35 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             );
         }
 
+        var created = false;
+        try
+        {
+            var pendingMessageCount = await CopyGroupState(
+                sourceConsumerName,
+                targetConsumerName,
+                () => created = true,
+                cancellationToken
+            );
+            LogCopied(sourceConsumerName, targetConsumerName, pendingMessageCount);
+        }
+        catch
+        {
+            if (created)
+            {
+                // Don't leave a partial copy behind; it would block retrying the rename.
+                await _db.StreamDeleteConsumerGroupAsync(_streamName, targetConsumerName);
+            }
+            throw;
+        }
+    }
+
+    private async Task<int> CopyGroupState(
+        string sourceConsumerName,
+        string targetConsumerName,
+        Action onCreated,
+        CancellationToken cancellationToken
+    )
+    {
         var source = await GetGroupInfo(sourceConsumerName, cancellationToken);
         if (source?.LastDeliveredId is not { } lastDeliveredId)
         {
@@ -78,8 +107,8 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
                 StreamPosition.NewMessages,
                 createStream: true
             );
-            LogCopied(sourceConsumerName, targetConsumerName, 0);
-            return;
+            onCreated();
+            return 0;
         }
 
         var pendingIds = await GetPendingIds(sourceConsumerName);
@@ -90,8 +119,8 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
                 targetConsumerName,
                 lastDeliveredId
             );
-            LogCopied(sourceConsumerName, targetConsumerName, 0);
-            return;
+            onCreated();
+            return 0;
         }
 
         // Start right before the oldest pending entry, deliver everything up to the source's
@@ -102,6 +131,7 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             targetConsumerName,
             FormatId(PreviousId(oldestPending))
         );
+        onCreated();
 
         var toDeliver = await CountEntries(FormatId(oldestPending), lastDeliveredId);
         while (toDeliver > 0)
@@ -138,7 +168,7 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             targetConsumerName,
             lastDeliveredId
         );
-        LogCopied(sourceConsumerName, targetConsumerName, pendingIds.Count);
+        return pendingIds.Count;
     }
 
     public async Task DeleteGroup(

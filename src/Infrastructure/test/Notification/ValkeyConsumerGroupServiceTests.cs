@@ -111,6 +111,26 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
     }
 
     [Fact]
+    public async Task CopyGroup_WhenCancelledAfterCreatingTarget_RemovesTargetGroup()
+    {
+        // Arrange: a pending message, so the copy has to deliver entries after creating the target
+        await _db.StreamAddAsync(_streamName, "melding", "m1");
+        await _db.StreamCreateConsumerGroupAsync(_streamName, "old", "0-0");
+        await _db.StreamReadGroupAsync(_streamName, "old", "consumer_1", ">", 1);
+        using var cts = new CancellationTokenSource();
+        await cts.CancelAsync();
+
+        // Act
+        await Should.ThrowAsync<OperationCanceledException>(() =>
+            _sut.CopyGroup("old", "new", cts.Token)
+        );
+
+        // Assert
+        (await _sut.GetGroupInfo("new", TestContext.Current.CancellationToken)).ShouldBeNull();
+        (await _sut.GetGroupInfo("old", TestContext.Current.CancellationToken)).ShouldNotBeNull();
+    }
+
+    [Fact]
     public async Task DeleteGroup_RemovesGroupAndIgnoresMissingGroup()
     {
         // Arrange

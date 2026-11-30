@@ -719,7 +719,7 @@ export type PostSubscriptionsByConsumerNameRenameErrors = {
     /**
      * Bad Request
      */
-    400: ProblemDetails;
+    400: string;
     /**
      * Not Found
      */
@@ -731,6 +731,15 @@ export type PostSubscriptionsByConsumerNameRenameErrors = {
 };
 
 export type PostSubscriptionsByConsumerNameRenameError = PostSubscriptionsByConsumerNameRenameErrors[keyof PostSubscriptionsByConsumerNameRenameErrors];
+
+export type PostSubscriptionsByConsumerNameRenameResponses = {
+    /**
+     * OK
+     */
+    200: ConsumerManifest;
+};
+
+export type PostSubscriptionsByConsumerNameRenameResponse = PostSubscriptionsByConsumerNameRenameResponses[keyof PostSubscriptionsByConsumerNameRenameResponses];
 
 export type PostWebhookReceiveAltinnCloudeventData = {
     body: AltinnCloudEvent;
