@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 1.17.0
+
+### Added
+
+- feat(api): `DELETE /subscriptions/{consumerName}?force=false` deletes a consumer registration and its consumer group on the valkey stream. Altinn subscriptions are only removed for apps no other consumer is registered for. Returns `409 Conflict` if the consumer has unacknowledged messages, unless `force=true`.
+- feat(api): `POST /subscriptions/{consumerName}/rename` renames a consumer. The new consumer group gets the old group's read position and unacknowledged messages, so nothing is replayed or lost; the old registration and consumer group are removed.
+- feat(nuget): `IMeldingerClient.DeleteConsumer` and `IMeldingerClient.RenameConsumer`.
+
 ## 1.16.0
 
 ### Changed

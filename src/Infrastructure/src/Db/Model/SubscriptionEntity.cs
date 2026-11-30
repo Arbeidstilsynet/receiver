@@ -9,7 +9,7 @@ internal class SubscriptionEntity : BaseEntity
 {
     public required Guid Id { get; init; }
 
-    public required string ConsumerName { get; init; }
+    public required string ConsumerName { get; set; }
 
     public required List<AltinnSubscriptionEntity> RegisteredAltinnApps { get; set; } = [];
 

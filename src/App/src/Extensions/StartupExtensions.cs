@@ -106,6 +106,8 @@ internal static class StartupExtensions
                 )
                 .AddExceptionMapping<DocumentNotSafeToUseException>(HttpStatusCode.NotFound)
                 .AddExceptionMapping<DocumentDeletionNotAllowedException>(HttpStatusCode.BadRequest)
+                .AddExceptionMapping<ConsumerNotFoundException>(HttpStatusCode.NotFound)
+                .AddExceptionMapping<ConsumerConflictException>(HttpStatusCode.Conflict)
         );
 
         return app;

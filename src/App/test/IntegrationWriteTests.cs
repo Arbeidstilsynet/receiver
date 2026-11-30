@@ -410,6 +410,92 @@ public class IntegrationWriteTests : IClassFixture<ApplicationFixture>
     }
 
     [Fact]
+    public async Task Subscription_RenameAndDelete_Works()
+    {
+        var oldName = $"rename-test-consumer-{Guid.NewGuid():N}";
+        var newName = $"renamed-test-consumer-{Guid.NewGuid():N}";
+        var manifest = new ConsumerManifest
+        {
+            ConsumerName = oldName,
+            AppRegistrations =
+            [
+                new AppRegistration
+                {
+                    AppId = "rename-test-app",
+                    MessageSource = MessageSource.Api,
+                },
+            ],
+        };
+        (
+            await _client.PostAsJsonAsync(
+                "/subscriptions",
+                manifest,
+                TestContext.Current.CancellationToken
+            )
+        ).StatusCode.ShouldBe(HttpStatusCode.OK);
+
+        // same name -> 400
+        (
+            await _client.PostAsJsonAsync(
+                $"/subscriptions/{oldName}/rename",
+                new { newConsumerName = oldName },
+                TestContext.Current.CancellationToken
+            )
+        ).StatusCode.ShouldBe(HttpStatusCode.BadRequest);
+
+        // unknown consumer -> 404
+        (
+            await _client.PostAsJsonAsync(
+                "/subscriptions/does-not-exist/rename",
+                new { newConsumerName = newName },
+                TestContext.Current.CancellationToken
+            )
+        ).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+
+        // target name taken -> 409
+        (
+            await _client.PostAsJsonAsync(
+                $"/subscriptions/{oldName}/rename",
+                new { newConsumerName = ApplicationFixture.KnownApplicationId },
+                TestContext.Current.CancellationToken
+            )
+        ).StatusCode.ShouldBe(HttpStatusCode.Conflict);
+
+        var renameResponse = await _client.PostAsJsonAsync(
+            $"/subscriptions/{oldName}/rename",
+            new { newConsumerName = newName },
+            TestContext.Current.CancellationToken
+        );
+        renameResponse.StatusCode.ShouldBe(HttpStatusCode.OK);
+        var renamed = await renameResponse.Content.ReadFromJsonAsync<ConsumerManifest>(
+            _jsonSerializerOptions,
+            TestContext.Current.CancellationToken
+        );
+        renamed!.ConsumerName.ShouldBe(newName);
+
+        var subscriptions = await _client.GetFromJsonAsync<List<ConsumerManifest>>(
+            "/subscriptions",
+            _jsonSerializerOptions,
+            TestContext.Current.CancellationToken
+        );
+        subscriptions!.Select(s => s.ConsumerName).ShouldContain(newName);
+        subscriptions!.Select(s => s.ConsumerName).ShouldNotContain(oldName);
+
+        (
+            await _client.DeleteAsync(
+                $"/subscriptions/{newName}",
+                TestContext.Current.CancellationToken
+            )
+        ).StatusCode.ShouldBe(HttpStatusCode.NoContent);
+        (
+            await _client.DeleteAsync(
+                $"/subscriptions/{newName}",
+                TestContext.Current.CancellationToken
+            )
+        ).StatusCode.ShouldBe(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
     public async Task WebhookController_ValidateSubscription_ReturnsOk()
     {
         // Arrange

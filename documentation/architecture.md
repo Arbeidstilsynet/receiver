@@ -33,3 +33,30 @@ not belong to the melding. Soft-deleted attachments are hidden from every other 
 lookups and listings (`attachmentIds`), document listings, document metadata and downloads.
 Restore an attachment before downloading it.
 These operations rely on cluster network access restrictions, not endpoint authentication.
+
+## Consumer management
+
+Every consumer is a Valkey **consumer group** (named after `ConsumerName`) on the shared
+`meldinger-receiver` stream. Removing a consumer destroys its group; the stream itself is never deleted.
+
+- `DELETE /subscriptions/{consumerName}?force=false` removes the registration and the consumer group,
+  and returns `204 No Content`. It returns `404` when neither exists, and `409` when the group still has
+  unacknowledged (pending) messages, unless `force=true`. Altinn app subscriptions are only removed
+  when no other consumer still registers the same app.
+- `POST /subscriptions/{consumerName}/rename` with `{ "newConsumerName": "..." }` moves the registration
+  to the new name and copies the consumer group state (read position and pending messages), so the
+  consumer neither replays history nor loses messages. Then the old group is removed. It returns the
+  updated `ConsumerManifest`, `400` for an invalid name, `404` for an unknown consumer, and `409` when
+  the new name is already in use. Altinn subscriptions are not touched.
+
+Rename runbook:
+
+1. Stop (scale down) the app that uses the old consumer name, so it neither reads from the stream nor
+   re-registers itself.
+2. Call the rename endpoint (or `IMeldingerClient.RenameConsumer`).
+3. Deploy the app with the new consumer name.
+
+There is no locking: a still-running old app re-registers itself through `POST /subscriptions`
+and recreates the old group. The copy keeps the delivered position, but delivery counts of pending
+messages are reset, and pending entries that were already removed from the stream are lost.
+These operations rely on cluster network access restrictions, not endpoint authentication.

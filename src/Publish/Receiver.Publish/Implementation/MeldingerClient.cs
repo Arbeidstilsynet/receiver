@@ -5,6 +5,7 @@ using System.Text.Json.Serialization;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
 using Arbeidstilsynet.Receiver.DependencyInjection;
 using Arbeidstilsynet.Receiver.Model;
+using Arbeidstilsynet.Receiver.Model.Request;
 using Arbeidstilsynet.Receiver.Model.Response;
 using Arbeidstilsynet.Receiver.Ports;
 
@@ -102,6 +103,31 @@ internal class MeldingerClient : IMeldingerClient
         var response = await _httpClient.PostAsJsonAsync(
             "subscriptions",
             consumerManifest,
+            _jsonSerializerOptions
+        );
+
+        response.EnsureSuccessStatusCode();
+
+        return await response.Content.ReadFromJsonAsync<ConsumerManifest>(_jsonSerializerOptions)
+            ?? throw new InvalidOperationException(
+                "Could not parse response model to ConsumerManifest"
+            );
+    }
+
+    public async Task DeleteConsumer(string consumerName, bool force = false)
+    {
+        using var response = await _httpClient.DeleteAsync(
+            $"subscriptions/{Uri.EscapeDataString(consumerName)}?force={(force ? "true" : "false")}"
+        );
+
+        response.EnsureSuccessStatusCode();
+    }
+
+    public async Task<ConsumerManifest> RenameConsumer(string consumerName, string newConsumerName)
+    {
+        using var response = await _httpClient.PostAsJsonAsync(
+            $"subscriptions/{Uri.EscapeDataString(consumerName)}/rename",
+            new RenameConsumerBody { NewConsumerName = newConsumerName },
             _jsonSerializerOptions
         );
 

@@ -180,4 +180,115 @@ public class SubscriptionRepositoryWriteTests : TestBed<InfrastructureAdapterWri
         //assert
         await act.ShouldNotThrowAsync();
     }
+
+    [Fact]
+    public async Task RenameSubscription_WhenCalled_MovesRegistrationsToNewName()
+    {
+        //arrange
+        var oldName = $"test-consumer-{Guid.NewGuid():N}";
+        var newName = $"test-consumer-{Guid.NewGuid():N}";
+        var altinnAppId = $"test-altinn-app-{Guid.NewGuid():N}";
+        var apiAppId = $"test-api-app-{Guid.NewGuid():N}";
+        var consumer = new ConsumerManifest
+        {
+            ConsumerName = oldName,
+            AppRegistrations =
+            [
+                new AppRegistration { AppId = altinnAppId, MessageSource = MessageSource.Altinn },
+                new AppRegistration { AppId = apiAppId, MessageSource = MessageSource.Api },
+            ],
+        };
+        var created = (await _subscriptionRepository.CreateSubscription(consumer)).Single();
+        await _subscriptionRepository.UpdateAltinnSubscriptionId(created.InternalId, 4242);
+
+        try
+        {
+            //act
+            await _subscriptionRepository.RenameSubscription(
+                oldName,
+                newName,
+                TestContext.Current.CancellationToken
+            );
+
+            //assert
+            (await _subscriptionRepository.GetPersistedSubscription(oldName)).ShouldBeNull();
+            var renamed = await _subscriptionRepository.GetPersistedSubscription(newName);
+            renamed.ShouldNotBeNull();
+            renamed.AppRegistrations.Count.ShouldBe(2);
+            (
+                await _subscriptionRepository.GetActiveAltinnSubscription(altinnAppId)
+            )!.SubscriptionId.ShouldBe(4242);
+        }
+        finally
+        {
+            await _subscriptionRepository.DeleteSubscription(consumer);
+            await _subscriptionRepository.DeleteSubscription(
+                consumer with
+                {
+                    ConsumerName = newName,
+                }
+            );
+        }
+    }
+
+    [Fact]
+    public async Task IsAppRegisteredByOtherConsumer_ReturnsWhetherAnotherConsumerUsesTheApp()
+    {
+        //arrange
+        var sharedApp = $"test-altinn-app-{Guid.NewGuid():N}";
+        var exclusiveApp = $"test-altinn-app-{Guid.NewGuid():N}";
+        var first = new ConsumerManifest
+        {
+            ConsumerName = $"test-consumer-{Guid.NewGuid():N}",
+            AppRegistrations =
+            [
+                new AppRegistration { AppId = sharedApp, MessageSource = MessageSource.Altinn },
+                new AppRegistration { AppId = exclusiveApp, MessageSource = MessageSource.Altinn },
+            ],
+        };
+        var second = new ConsumerManifest
+        {
+            ConsumerName = $"test-consumer-{Guid.NewGuid():N}",
+            AppRegistrations =
+            [
+                new AppRegistration { AppId = sharedApp, MessageSource = MessageSource.Altinn },
+            ],
+        };
+        await _subscriptionRepository.CreateSubscription(first);
+        await _subscriptionRepository.CreateSubscription(second);
+
+        try
+        {
+            //act & assert
+            (
+                await _subscriptionRepository.IsAppRegisteredByOtherConsumer(
+                    MessageSource.Altinn,
+                    sharedApp,
+                    first.ConsumerName,
+                    TestContext.Current.CancellationToken
+                )
+            ).ShouldBeTrue();
+            (
+                await _subscriptionRepository.IsAppRegisteredByOtherConsumer(
+                    MessageSource.Altinn,
+                    exclusiveApp,
+                    first.ConsumerName,
+                    TestContext.Current.CancellationToken
+                )
+            ).ShouldBeFalse();
+            (
+                await _subscriptionRepository.IsAppRegisteredByOtherConsumer(
+                    MessageSource.Api,
+                    sharedApp,
+                    first.ConsumerName,
+                    TestContext.Current.CancellationToken
+                )
+            ).ShouldBeFalse();
+        }
+        finally
+        {
+            await _subscriptionRepository.DeleteSubscription(first);
+            await _subscriptionRepository.DeleteSubscription(second);
+        }
+    }
 }

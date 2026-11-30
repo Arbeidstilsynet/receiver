@@ -201,6 +201,16 @@ export type RecoveryJobResult = {
     resolvedCount?: number | string;
 };
 
+/**
+ * Request body for renaming a registered consumer.
+ */
+export type RenameConsumerBody = {
+    /**
+     * The new unique name of the consumer application.
+     */
+    newConsumerName: string;
+};
+
 export type GetAltinnNonCompletedInstancesData = {
     body?: never;
     path?: never;
@@ -662,6 +672,65 @@ export type PostSubscriptionsResponses = {
 };
 
 export type PostSubscriptionsResponse = PostSubscriptionsResponses[keyof PostSubscriptionsResponses];
+
+export type DeleteSubscriptionsByConsumerNameData = {
+    body?: never;
+    path: {
+        consumerName: string;
+    };
+    query?: {
+        force?: boolean;
+    };
+    url: '/subscriptions/{consumerName}';
+};
+
+export type DeleteSubscriptionsByConsumerNameErrors = {
+    /**
+     * Not Found
+     */
+    404: ProblemDetails;
+    /**
+     * Conflict
+     */
+    409: ProblemDetails;
+};
+
+export type DeleteSubscriptionsByConsumerNameError = DeleteSubscriptionsByConsumerNameErrors[keyof DeleteSubscriptionsByConsumerNameErrors];
+
+export type DeleteSubscriptionsByConsumerNameResponses = {
+    /**
+     * No Content
+     */
+    204: void;
+};
+
+export type DeleteSubscriptionsByConsumerNameResponse = DeleteSubscriptionsByConsumerNameResponses[keyof DeleteSubscriptionsByConsumerNameResponses];
+
+export type PostSubscriptionsByConsumerNameRenameData = {
+    body: RenameConsumerBody;
+    path: {
+        consumerName: string;
+    };
+    query?: never;
+    url: '/subscriptions/{consumerName}/rename';
+};
+
+export type PostSubscriptionsByConsumerNameRenameErrors = {
+    /**
+     * Bad Request
+     */
+    400: ProblemDetails;
+    /**
+     * Not Found
+     */
+    404: ProblemDetails;
+    /**
+     * Conflict
+     */
+    409: ProblemDetails;
+};
+
+export type PostSubscriptionsByConsumerNameRenameError = PostSubscriptionsByConsumerNameRenameErrors[keyof PostSubscriptionsByConsumerNameRenameErrors];
 
 export type PostWebhookReceiveAltinnCloudeventData = {
     body: AltinnCloudEvent;
