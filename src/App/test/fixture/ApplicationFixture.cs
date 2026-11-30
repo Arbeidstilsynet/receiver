@@ -7,6 +7,7 @@ using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.App;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
+using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Notification;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Storage;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Test.fixtures;
 using Google.Cloud.Storage.V1;
@@ -96,6 +97,7 @@ public class ApplicationFixture : WebApplicationFactory<IAssemblyInfo>, IAsyncLi
             services.Replace<IVirusScanService>(_ => _virusScanServiceMock);
             services.Replace<IMeldingNotificationService>(_ => NotificationServiceMock);
             services.Replace<IAltinnSubscriptionAdapter>(_ => _altinnAdapterMock);
+            services.Replace<IConsumerGroupService>(_ => new DummyConsumerGroupService());
 
             services.RemoveAll<IHostedService>();
 

@@ -57,4 +57,29 @@ public interface IMeldingerClient
     /// <param name="consumerManifest"></param>
     /// <returns></returns>
     Task<ConsumerManifest> SubscribeConsumer(ConsumerManifest consumerManifest);
+
+    /// <summary>
+    /// Deletes a consumer registration and its read state on the receiver stream. Altinn subscriptions
+    /// are only removed for apps that no other consumer is registered for.
+    /// </summary>
+    /// <param name="consumerName">The consumer to delete.</param>
+    /// <param name="force">Delete even if the consumer still has unacknowledged messages.</param>
+    /// <exception cref="HttpRequestException">
+    /// Thrown with status 404 if the consumer does not exist, or 409 if it has unacknowledged messages
+    /// (and <paramref name="force"/> is false).
+    /// </exception>
+    Task DeleteConsumer(string consumerName, bool force = false);
+
+    /// <summary>
+    /// Renames a consumer. Its read position and unacknowledged messages are moved to the new name.
+    /// Stop the consumer application before renaming, and start it with the new name afterwards.
+    /// </summary>
+    /// <param name="consumerName">The current consumer name.</param>
+    /// <param name="newConsumerName">The new consumer name.</param>
+    /// <returns>The renamed <see cref="ConsumerManifest"/>.</returns>
+    /// <exception cref="HttpRequestException">
+    /// Thrown with status 400 for an invalid name, 404 if the consumer does not exist, or 409 if the new
+    /// name is taken.
+    /// </exception>
+    Task<ConsumerManifest> RenameConsumer(string consumerName, string newConsumerName);
 }

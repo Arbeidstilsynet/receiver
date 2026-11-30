@@ -20,6 +20,19 @@ public interface ISubscriptionsRepository
 
     public Task DeleteSubscription(ConsumerManifest consumerManifest);
 
+    public Task RenameSubscription(
+        string consumerName,
+        string newConsumerName,
+        CancellationToken cancellationToken = default
+    );
+
+    public Task<bool> IsAppRegisteredByOtherConsumer(
+        MessageSource messageSource,
+        string appId,
+        string consumerName,
+        CancellationToken cancellationToken = default
+    );
+
     public Task<IEnumerable<AltinnConnection>> GetAllActiveAltinnSubscriptions(
         CancellationToken cancellationToken = default
     );

@@ -1,0 +1,256 @@
+using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
+using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure.Dto;
+using Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using StackExchange.Redis;
+
+namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Notification;
+
+internal class ValkeyConsumerGroupService : IConsumerGroupService
+{
+    // Must match the consumer name used by the Arbeidstilsynet.Receiver NuGet package (ValkeyConsumer).
+    internal const string StreamConsumerName = "consumer_1";
+
+    private const int PageSize = 1000;
+
+    private readonly IDatabase _db;
+    private readonly ILogger<ValkeyConsumerGroupService> _logger;
+    private readonly string _streamName;
+
+    public ValkeyConsumerGroupService(
+        IConnectionMultiplexer connectionMultiplexer,
+        IOptions<InfrastructureConfiguration> options,
+        ILogger<ValkeyConsumerGroupService> logger
+    )
+    {
+        _db = connectionMultiplexer.GetDatabase();
+        _logger = logger;
+        _streamName = options.Value.ValkeyConfiguration.StreamName
+            ?? throw new InvalidOperationException("Valkey stream name is not configured.");
+    }
+
+    public async Task<ConsumerGroupInfo?> GetGroupInfo(
+        string consumerName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!await _db.KeyExistsAsync(_streamName))
+        {
+            return null;
+        }
+
+        var group = (await _db.StreamGroupInfoAsync(_streamName))
+            .Where(g => g.Name == consumerName)
+            .Select(g => (StreamGroupInfo?)g)
+            .FirstOrDefault();
+
+        return group is { } g
+            ? new ConsumerGroupInfo
+            {
+                Name = g.Name,
+                PendingMessageCount = g.PendingMessageCount,
+                LastDeliveredId = g.LastDeliveredId,
+            }
+            : null;
+    }
+
+    public async Task CopyGroup(
+        string sourceConsumerName,
+        string targetConsumerName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (await GetGroupInfo(targetConsumerName, cancellationToken) != null)
+        {
+            throw new InvalidOperationException(
+                $"Consumer group {targetConsumerName} already exists on stream {_streamName}."
+            );
+        }
+
+        var created = false;
+        try
+        {
+            var pendingMessageCount = await CopyGroupState(
+                sourceConsumerName,
+                targetConsumerName,
+                () => created = true,
+                cancellationToken
+            );
+            LogCopied(sourceConsumerName, targetConsumerName, pendingMessageCount);
+        }
+        catch
+        {
+            if (created)
+            {
+                // Don't leave a partial copy behind; it would block retrying the rename.
+                await _db.StreamDeleteConsumerGroupAsync(_streamName, targetConsumerName);
+            }
+            throw;
+        }
+    }
+
+    private async Task<int> CopyGroupState(
+        string sourceConsumerName,
+        string targetConsumerName,
+        Action onCreated,
+        CancellationToken cancellationToken
+    )
+    {
+        var source = await GetGroupInfo(sourceConsumerName, cancellationToken);
+        if (source?.LastDeliveredId is not { } lastDeliveredId)
+        {
+            // Nothing to carry over; start at the end so the stream history is not replayed.
+            await _db.StreamCreateConsumerGroupAsync(
+                _streamName,
+                targetConsumerName,
+                StreamPosition.NewMessages,
+                createStream: true
+            );
+            onCreated();
+            return 0;
+        }
+
+        var pendingIds = await GetPendingIds(sourceConsumerName);
+        if (pendingIds.Count == 0)
+        {
+            await _db.StreamCreateConsumerGroupAsync(
+                _streamName,
+                targetConsumerName,
+                lastDeliveredId
+            );
+            onCreated();
+            return 0;
+        }
+
+        // Start right before the oldest pending entry, deliver everything up to the source's
+        // last delivered id to the target group, and acknowledge what the source already acknowledged.
+        var oldestPending = pendingIds.Min(ParseId);
+        await _db.StreamCreateConsumerGroupAsync(
+            _streamName,
+            targetConsumerName,
+            FormatId(PreviousId(oldestPending))
+        );
+        onCreated();
+
+        var toDeliver = await CountEntries(FormatId(oldestPending), lastDeliveredId);
+        while (toDeliver > 0)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var entries = await _db.StreamReadGroupAsync(
+                _streamName,
+                targetConsumerName,
+                StreamConsumerName,
+                StreamPosition.NewMessages,
+                Math.Min(toDeliver, PageSize)
+            );
+            if (entries.Length == 0)
+            {
+                break;
+            }
+            var alreadyAcknowledged = entries
+                .Select(e => e.Id)
+                .Where(id => !pendingIds.Contains(id.ToString()))
+                .ToArray();
+            if (alreadyAcknowledged.Length > 0)
+            {
+                await _db.StreamAcknowledgeAsync(
+                    _streamName,
+                    targetConsumerName,
+                    alreadyAcknowledged
+                );
+            }
+            toDeliver -= entries.Length;
+        }
+
+        await _db.StreamConsumerGroupSetPositionAsync(
+            _streamName,
+            targetConsumerName,
+            lastDeliveredId
+        );
+        return pendingIds.Count;
+    }
+
+    public async Task DeleteGroup(
+        string consumerName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (await GetGroupInfo(consumerName, cancellationToken) == null)
+        {
+            return;
+        }
+        await _db.StreamDeleteConsumerGroupAsync(_streamName, consumerName);
+        _logger.LogInformation(
+            "Deleted consumer group {ConsumerGroup} from stream {StreamName}",
+            consumerName,
+            _streamName
+        );
+    }
+
+    private async Task<HashSet<string>> GetPendingIds(string consumerName)
+    {
+        var ids = new HashSet<string>();
+        RedisValue minId = "-";
+        while (true)
+        {
+            var page = await _db.StreamPendingMessagesAsync(
+                _streamName,
+                consumerName,
+                PageSize,
+                RedisValue.Null,
+                minId
+            );
+            foreach (var message in page)
+            {
+                ids.Add(message.MessageId.ToString());
+            }
+            if (page.Length < PageSize)
+            {
+                return ids;
+            }
+            minId = FormatId(NextId(ParseId(page[^1].MessageId.ToString())));
+        }
+    }
+
+    private async Task<int> CountEntries(string fromId, string toId)
+    {
+        var count = 0;
+        RedisValue minId = fromId;
+        while (true)
+        {
+            var page = await _db.StreamRangeAsync(_streamName, minId, toId, PageSize);
+            count += page.Length;
+            if (page.Length < PageSize)
+            {
+                return count;
+            }
+            minId = FormatId(NextId(ParseId(page[^1].Id.ToString())));
+        }
+    }
+
+    private void LogCopied(string source, string target, int pendingMessageCount)
+    {
+        _logger.LogInformation(
+            "Copied consumer group {SourceConsumerGroup} to {TargetConsumerGroup} on stream {StreamName} with {PendingMessageCount} pending messages",
+            source,
+            target,
+            _streamName,
+            pendingMessageCount
+        );
+    }
+
+    private static (ulong Ms, ulong Seq) ParseId(string id)
+    {
+        var parts = id.Split('-');
+        return (ulong.Parse(parts[0]), ulong.Parse(parts[1]));
+    }
+
+    private static string FormatId((ulong Ms, ulong Seq) id) => $"{id.Ms}-{id.Seq}";
+
+    private static (ulong Ms, ulong Seq) PreviousId((ulong Ms, ulong Seq) id) =>
+        id.Seq > 0 ? (id.Ms, id.Seq - 1) : (id.Ms - 1, ulong.MaxValue);
+
+    private static (ulong Ms, ulong Seq) NextId((ulong Ms, ulong Seq) id) =>
+        id.Seq < ulong.MaxValue ? (id.Ms, id.Seq + 1) : (id.Ms + 1, 0);
+}

@@ -1,7 +1,9 @@
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
+using Arbeidstilsynet.MeldingerReceiver.Domain.Data.Exceptions;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Logic.DependencyInjection;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.App;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Arbeidstilsynet.MeldingerReceiver.Domain.Logic;
@@ -9,14 +11,13 @@ namespace Arbeidstilsynet.MeldingerReceiver.Domain.Logic;
 internal class SubscriptionService(
     IAltinnRegistrationService altinnService,
     ISubscriptionsRepository subscriptionsRepository,
-    IOptions<DomainConfiguration> domainConfiguration
+    IConsumerGroupService consumerGroupService,
+    IOptions<DomainConfiguration> domainConfiguration,
+    ILogger<SubscriptionService> logger
 ) : ISubscriptionService
 {
     public async Task<ConsumerManifest> CreateSubscription(ConsumerManifest request)
     {
-        // check first if we already have a subscription for consumer
-        // subscription repo GET
-
         var existingManifest = await subscriptionsRepository.GetPersistedSubscription(
             request.ConsumerName
         );
@@ -35,21 +36,7 @@ internal class SubscriptionService(
                 )
             )
             {
-                var altinnConnection = await subscriptionsRepository.GetActiveAltinnSubscription(
-                    altinnApp.AppId
-                );
-                if (altinnConnection?.SubscriptionId != null)
-                {
-                    var successful = await altinnService.UnsubscribeAltinnApplication(
-                        (int)altinnConnection.SubscriptionId
-                    );
-                    if (!successful && domainConfiguration.Value.RequireAltinnDeletionOnUnsubscribe)
-                    {
-                        throw new ArgumentException(
-                            $"No entity found for the given id: {(int)altinnConnection.SubscriptionId}. Could not unsubscribe from altinn."
-                        );
-                    }
-                }
+                await UnsubscribeAltinnApp(altinnApp.AppId);
             }
             await subscriptionsRepository.DeleteSubscription(existingManifest);
         }
@@ -69,6 +56,124 @@ internal class SubscriptionService(
             );
         }
         return request;
+    }
+
+    public async Task DeleteSubscription(
+        string consumerName,
+        bool force,
+        CancellationToken cancellationToken = default
+    )
+    {
+        using var activity = Tracer.Source.StartActivity();
+
+        var existingManifest = await subscriptionsRepository.GetPersistedSubscription(consumerName);
+        var groupInfo = await consumerGroupService.GetGroupInfo(consumerName, cancellationToken);
+
+        if (existingManifest == null && groupInfo == null)
+        {
+            throw new ConsumerNotFoundException(consumerName);
+        }
+
+        if (groupInfo is { PendingMessageCount: > 0 } && !force)
+        {
+            throw new ConsumerConflictException(
+                $"Consumer '{consumerName}' has {groupInfo.PendingMessageCount} unacknowledged message(s). Use force=true to delete anyway."
+            );
+        }
+
+        if (existingManifest != null)
+        {
+            foreach (
+                var altinnApp in existingManifest.AppRegistrations.Where(s =>
+                    s.MessageSource == MessageSource.Altinn
+                )
+            )
+            {
+                if (
+                    await subscriptionsRepository.IsAppRegisteredByOtherConsumer(
+                        MessageSource.Altinn,
+                        altinnApp.AppId,
+                        consumerName,
+                        cancellationToken
+                    )
+                )
+                {
+                    logger.LogInformation(
+                        "Keeping Altinn subscription for {AppId}, since other consumers are still registered for it.",
+                        altinnApp.AppId
+                    );
+                    continue;
+                }
+                await UnsubscribeAltinnApp(altinnApp.AppId);
+            }
+            await subscriptionsRepository.DeleteSubscription(existingManifest);
+        }
+
+        await consumerGroupService.DeleteGroup(consumerName, cancellationToken);
+
+        logger.LogInformation(
+            "Deleted consumer {ConsumerName} (force: {Force}, pending messages: {PendingMessageCount})",
+            consumerName,
+            force,
+            groupInfo?.PendingMessageCount ?? 0
+        );
+    }
+
+    public async Task<ConsumerManifest> RenameSubscription(
+        string consumerName,
+        string newConsumerName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        using var activity = Tracer.Source.StartActivity();
+        if (string.IsNullOrWhiteSpace(consumerName) || string.IsNullOrWhiteSpace(newConsumerName))
+        {
+            throw new ArgumentException("Consumer names must not be empty.");
+        }
+        if (consumerName == newConsumerName)
+        {
+            throw new ArgumentException("The new consumer name must differ from the current one.");
+        }
+
+        var existingManifest = await subscriptionsRepository.GetPersistedSubscription(consumerName)
+            ?? throw new ConsumerNotFoundException(consumerName);
+
+        if (
+            await subscriptionsRepository.GetPersistedSubscription(newConsumerName) != null
+            || await consumerGroupService.GetGroupInfo(newConsumerName, cancellationToken) != null
+        )
+        {
+            throw new ConsumerConflictException(
+                $"A consumer named '{newConsumerName}' already exists."
+            );
+        }
+
+        await consumerGroupService.CopyGroup(consumerName, newConsumerName, cancellationToken);
+        try
+        {
+            await subscriptionsRepository.RenameSubscription(
+                consumerName,
+                newConsumerName,
+                cancellationToken
+            );
+        }
+        catch
+        {
+            await consumerGroupService.DeleteGroup(newConsumerName, CancellationToken.None);
+            throw;
+        }
+        await consumerGroupService.DeleteGroup(consumerName, cancellationToken);
+
+        logger.LogInformation(
+            "Renamed consumer {ConsumerName} to {NewConsumerName}",
+            consumerName,
+            newConsumerName
+        );
+
+        return existingManifest with
+        {
+            ConsumerName = newConsumerName,
+        };
     }
 
     public async Task<int?> GetActiveAltinnSubscriptionId(string altinnAppId)
@@ -118,6 +223,39 @@ internal class SubscriptionService(
         return domainConfiguration.Value.AllowOnlyRegisteredApps
             && (await subscriptionsRepository.GetActiveAppRegistration(messageSource, appId))
                 == null;
+    }
+
+    private async Task UnsubscribeAltinnApp(string altinnAppId)
+    {
+        var altinnConnection = await subscriptionsRepository.GetActiveAltinnSubscription(
+            altinnAppId
+        );
+        if (altinnConnection?.SubscriptionId is not { } subscriptionId)
+        {
+            return;
+        }
+
+        var successful = await altinnService.UnsubscribeAltinnApplication(subscriptionId);
+        if (successful || !domainConfiguration.Value.RequireAltinnDeletionOnUnsubscribe)
+        {
+            return;
+        }
+
+        // A subscription that no longer exists in Altinn (e.g. removed by an earlier, partially
+        // failed attempt) counts as unsubscribed, so retries can continue.
+        if (await altinnService.GetAltinnRegistrationById(subscriptionId) == null)
+        {
+            logger.LogInformation(
+                "Altinn subscription {AltinnSubscriptionId} for {AppId} no longer exists, treating it as unsubscribed.",
+                subscriptionId,
+                altinnAppId
+            );
+            return;
+        }
+
+        throw new ArgumentException(
+            $"Could not unsubscribe from altinn subscription with id: {subscriptionId}."
+        );
     }
 }
 

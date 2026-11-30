@@ -117,10 +117,12 @@ public static class DependencyInjection
                 )
             );
             services.AddScoped<IMeldingNotificationService, MeldingNotificationService>();
+            services.AddSingleton<IConsumerGroupService, ValkeyConsumerGroupService>();
         }
         else
         {
             services.AddScoped<IMeldingNotificationService, DummyMeldingNotificationService>();
+            services.AddSingleton<IConsumerGroupService, DummyConsumerGroupService>();
         }
 
         services.AddDbContext<ReceiverDbContext>(opt =>

@@ -116,6 +116,44 @@ internal class SubscriptionsRepository(ReceiverDbContext dbContext, IMapper mapp
         }
     }
 
+    public async Task RenameSubscription(
+        string consumerName,
+        string newConsumerName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var entity = await dbContext
+            .Subscriptions.Where(w => w.ConsumerName == consumerName)
+            .SingleOrDefaultAsync(cancellationToken)
+            ?? throw new InvalidOperationException(
+                $"No subscription found for consumer {consumerName}"
+            );
+        entity.ConsumerName = newConsumerName;
+        await dbContext.SaveChangesAsync(cancellationToken);
+        dbContext.ChangeTracker.Clear();
+    }
+
+    public Task<bool> IsAppRegisteredByOtherConsumer(
+        MessageSource messageSource,
+        string appId,
+        string consumerName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return messageSource switch
+        {
+            MessageSource.Altinn => dbContext.AltinnApps.AnyAsync(
+                a => a.AppIdentifier == appId && a.SubscriptionEntity!.ConsumerName != consumerName,
+                cancellationToken
+            ),
+            MessageSource.Api => dbContext.ApiApps.AnyAsync(
+                a => a.AppIdentifier == appId && a.SubscriptionEntity!.ConsumerName != consumerName,
+                cancellationToken
+            ),
+            _ => throw new InvalidOperationException("Provided unkown message source"),
+        };
+    }
+
     public async Task<IList<ConsumerManifest>> GetSubscriptions()
     {
         return await dbContext

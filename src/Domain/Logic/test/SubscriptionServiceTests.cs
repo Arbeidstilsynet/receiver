@@ -1,8 +1,10 @@
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
+using Arbeidstilsynet.MeldingerReceiver.Domain.Data.Exceptions;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Logic.DependencyInjection;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.App;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure.Dto;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Shouldly;
@@ -14,6 +16,7 @@ public class SubscriptionServiceTests
     private readonly ISubscriptionService _sut;
     private readonly ISubscriptionsRepository _subscriptionRepository;
     private readonly IAltinnRegistrationService _altinnRegistrationService;
+    private readonly IConsumerGroupService _consumerGroupService;
     private readonly DomainConfiguration _domainConfiguration;
 
     public SubscriptionServiceTests()
@@ -21,11 +24,14 @@ public class SubscriptionServiceTests
         _subscriptionRepository = Substitute.For<ISubscriptionsRepository>();
         _altinnRegistrationService = Substitute.For<IAltinnRegistrationService>();
         _domainConfiguration = Substitute.For<DomainConfiguration>();
+        _consumerGroupService = Substitute.For<IConsumerGroupService>();
 
         _sut = new SubscriptionService(
             _altinnRegistrationService,
             _subscriptionRepository,
-            Options.Create(_domainConfiguration)
+            _consumerGroupService,
+            Options.Create(_domainConfiguration),
+            NullLogger<SubscriptionService>.Instance
         );
 
         // Default behavior: Altinn registration succeeds
@@ -439,6 +445,322 @@ public class SubscriptionServiceTests
         await _subscriptionRepository
             .DidNotReceive()
             .CreateSubscription(Arg.Any<ConsumerManifest>());
+    }
+
+    #endregion
+
+    #region DeleteSubscription Tests
+
+    [Fact]
+    public async Task DeleteSubscription_WhenConsumerExists_UnsubscribesAltinnDeletesSubscriptionAndGroup()
+    {
+        // Arrange
+        var manifest = TestData.CreateConsumerManifest(
+            "consumer",
+            TestData.CreateAltinnAppRegistration("altinn-app"),
+            TestData.CreateApiAppRegistration("api-app")
+        );
+        _subscriptionRepository.GetPersistedSubscription("consumer").Returns(manifest);
+        _subscriptionRepository
+            .GetActiveAltinnSubscription("altinn-app")
+            .Returns(TestData.CreateAltinnConnection("altinn-app", subscriptionId: 7));
+        _altinnRegistrationService.UnsubscribeAltinnApplication(7).Returns(true);
+
+        // Act
+        await _sut.DeleteSubscription(
+            "consumer",
+            force: false,
+            cancellationToken: TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        await _altinnRegistrationService.Received(1).UnsubscribeAltinnApplication(7);
+        await _subscriptionRepository.Received(1).DeleteSubscription(manifest);
+        await _consumerGroupService
+            .Received(1)
+            .DeleteGroup("consumer", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task DeleteSubscription_WhenAltinnSubscriptionIsAlreadyGone_ContinuesWithNextApp()
+    {
+        // Arrange: a retry after a partial failure, app-a was already unsubscribed in Altinn
+        _domainConfiguration.RequireAltinnDeletionOnUnsubscribe.Returns(true);
+        var manifest = TestData.CreateConsumerManifest(
+            "consumer",
+            TestData.CreateAltinnAppRegistration("app-a"),
+            TestData.CreateAltinnAppRegistration("app-b")
+        );
+        _subscriptionRepository.GetPersistedSubscription("consumer").Returns(manifest);
+        _subscriptionRepository
+            .GetActiveAltinnSubscription("app-a")
+            .Returns(TestData.CreateAltinnConnection("app-a", subscriptionId: 1));
+        _subscriptionRepository
+            .GetActiveAltinnSubscription("app-b")
+            .Returns(TestData.CreateAltinnConnection("app-b", subscriptionId: 2));
+        _altinnRegistrationService.UnsubscribeAltinnApplication(1).Returns(false);
+        _altinnRegistrationService
+            .GetAltinnRegistrationById(1)
+            .Returns((AltinnEventsSubscription?)null);
+        _altinnRegistrationService.UnsubscribeAltinnApplication(2).Returns(true);
+
+        // Act
+        await _sut.DeleteSubscription(
+            "consumer",
+            force: false,
+            cancellationToken: TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        await _altinnRegistrationService.Received(1).UnsubscribeAltinnApplication(2);
+        await _subscriptionRepository.Received(1).DeleteSubscription(manifest);
+    }
+
+    [Fact]
+    public async Task DeleteSubscription_WhenAltinnUnsubscribeFailsAndSubscriptionStillExists_Throws()
+    {
+        // Arrange
+        _domainConfiguration.RequireAltinnDeletionOnUnsubscribe.Returns(true);
+        var manifest = TestData.CreateConsumerManifest(
+            "consumer",
+            TestData.CreateAltinnAppRegistration("app-a")
+        );
+        _subscriptionRepository.GetPersistedSubscription("consumer").Returns(manifest);
+        _subscriptionRepository
+            .GetActiveAltinnSubscription("app-a")
+            .Returns(TestData.CreateAltinnConnection("app-a", subscriptionId: 1));
+        _altinnRegistrationService.UnsubscribeAltinnApplication(1).Returns(false);
+        _altinnRegistrationService
+            .GetAltinnRegistrationById(1)
+            .Returns(Substitute.For<AltinnEventsSubscription>());
+
+        // Act & Assert
+        await Should.ThrowAsync<ArgumentException>(() =>
+            _sut.DeleteSubscription("consumer", force: false)
+        );
+        await _subscriptionRepository
+            .DidNotReceive()
+            .DeleteSubscription(Arg.Any<ConsumerManifest>());
+    }
+
+    [Fact]
+    public async Task DeleteSubscription_WhenAltinnAppIsSharedWithOtherConsumer_KeepsAltinnSubscription()
+    {
+        // Arrange
+        var manifest = TestData.CreateConsumerManifest(
+            "consumer",
+            TestData.CreateAltinnAppRegistration("shared-app")
+        );
+        _subscriptionRepository.GetPersistedSubscription("consumer").Returns(manifest);
+        _subscriptionRepository
+            .IsAppRegisteredByOtherConsumer(
+                MessageSource.Altinn,
+                "shared-app",
+                "consumer",
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(true);
+
+        // Act
+        await _sut.DeleteSubscription(
+            "consumer",
+            force: false,
+            cancellationToken: TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        await _altinnRegistrationService
+            .DidNotReceive()
+            .UnsubscribeAltinnApplication(Arg.Any<int>());
+        await _subscriptionRepository.Received(1).DeleteSubscription(manifest);
+    }
+
+    [Fact]
+    public async Task DeleteSubscription_WhenConsumerAndGroupDoNotExist_ThrowsNotFound()
+    {
+        // Act & Assert
+        await Should.ThrowAsync<ConsumerNotFoundException>(() =>
+            _sut.DeleteSubscription("unknown", force: false)
+        );
+    }
+
+    [Fact]
+    public async Task DeleteSubscription_WhenOnlyGroupExists_DeletesGroup()
+    {
+        // Arrange
+        _consumerGroupService
+            .GetGroupInfo("orphan", Arg.Any<CancellationToken>())
+            .Returns(new ConsumerGroupInfo { Name = "orphan", PendingMessageCount = 0 });
+
+        // Act
+        await _sut.DeleteSubscription(
+            "orphan",
+            force: false,
+            cancellationToken: TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        await _subscriptionRepository
+            .DidNotReceive()
+            .DeleteSubscription(Arg.Any<ConsumerManifest>());
+        await _consumerGroupService.Received(1).DeleteGroup("orphan", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task DeleteSubscription_WhenPendingMessagesAndNotForced_ThrowsConflictAndKeepsEverything()
+    {
+        // Arrange
+        _subscriptionRepository
+            .GetPersistedSubscription("consumer")
+            .Returns(TestData.CreateConsumerManifest("consumer"));
+        _consumerGroupService
+            .GetGroupInfo("consumer", Arg.Any<CancellationToken>())
+            .Returns(new ConsumerGroupInfo { Name = "consumer", PendingMessageCount = 3 });
+
+        // Act & Assert
+        await Should.ThrowAsync<ConsumerConflictException>(() =>
+            _sut.DeleteSubscription("consumer", force: false)
+        );
+        await _subscriptionRepository
+            .DidNotReceive()
+            .DeleteSubscription(Arg.Any<ConsumerManifest>());
+        await _consumerGroupService
+            .DidNotReceive()
+            .DeleteGroup(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task DeleteSubscription_WhenPendingMessagesAndForced_Deletes()
+    {
+        // Arrange
+        var manifest = TestData.CreateConsumerManifest("consumer");
+        _subscriptionRepository.GetPersistedSubscription("consumer").Returns(manifest);
+        _consumerGroupService
+            .GetGroupInfo("consumer", Arg.Any<CancellationToken>())
+            .Returns(new ConsumerGroupInfo { Name = "consumer", PendingMessageCount = 3 });
+
+        // Act
+        await _sut.DeleteSubscription(
+            "consumer",
+            force: true,
+            cancellationToken: TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        await _subscriptionRepository.Received(1).DeleteSubscription(manifest);
+        await _consumerGroupService
+            .Received(1)
+            .DeleteGroup("consumer", Arg.Any<CancellationToken>());
+    }
+
+    #endregion
+
+    #region RenameSubscription Tests
+
+    [Fact]
+    public async Task RenameSubscription_WhenValid_CopiesGroupRenamesAndDeletesOldGroup()
+    {
+        // Arrange
+        var manifest = TestData.CreateConsumerManifest(
+            "old",
+            TestData.CreateApiAppRegistration("api-app")
+        );
+        _subscriptionRepository.GetPersistedSubscription("old").Returns(manifest);
+
+        // Act
+        var result = await _sut.RenameSubscription(
+            "old",
+            "new",
+            TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        result.ConsumerName.ShouldBe("new");
+        result.AppRegistrations.ShouldBe(manifest.AppRegistrations);
+        Received.InOrder(() =>
+        {
+            _consumerGroupService.CopyGroup("old", "new", Arg.Any<CancellationToken>());
+            _subscriptionRepository.RenameSubscription("old", "new", Arg.Any<CancellationToken>());
+            _consumerGroupService.DeleteGroup("old", Arg.Any<CancellationToken>());
+        });
+        await _altinnRegistrationService
+            .DidNotReceive()
+            .UnsubscribeAltinnApplication(Arg.Any<int>());
+    }
+
+    [Fact]
+    public async Task RenameSubscription_WhenConsumerDoesNotExist_ThrowsNotFound()
+    {
+        await Should.ThrowAsync<ConsumerNotFoundException>(() =>
+            _sut.RenameSubscription("old", "new")
+        );
+        await _consumerGroupService
+            .DidNotReceive()
+            .CopyGroup(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RenameSubscription_WhenTargetGroupExists_ThrowsConflict()
+    {
+        // Arrange
+        _subscriptionRepository
+            .GetPersistedSubscription("old")
+            .Returns(TestData.CreateConsumerManifest("old"));
+        _consumerGroupService
+            .GetGroupInfo("new", Arg.Any<CancellationToken>())
+            .Returns(new ConsumerGroupInfo { Name = "new", PendingMessageCount = 0 });
+
+        // Act & Assert
+        await Should.ThrowAsync<ConsumerConflictException>(() =>
+            _sut.RenameSubscription("old", "new")
+        );
+        await _consumerGroupService
+            .DidNotReceive()
+            .CopyGroup(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RenameSubscription_WhenTargetSubscriptionExists_ThrowsConflict()
+    {
+        // Arrange
+        _subscriptionRepository
+            .GetPersistedSubscription("old")
+            .Returns(TestData.CreateConsumerManifest("old"));
+        _subscriptionRepository
+            .GetPersistedSubscription("new")
+            .Returns(TestData.CreateConsumerManifest("new"));
+
+        // Act & Assert
+        await Should.ThrowAsync<ConsumerConflictException>(() =>
+            _sut.RenameSubscription("old", "new")
+        );
+    }
+
+    [Fact]
+    public async Task RenameSubscription_WhenDbRenameFails_RemovesCopiedGroupAndKeepsOldGroup()
+    {
+        // Arrange
+        _subscriptionRepository
+            .GetPersistedSubscription("old")
+            .Returns(TestData.CreateConsumerManifest("old"));
+        _subscriptionRepository
+            .RenameSubscription("old", "new", Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("db down")));
+
+        // Act & Assert
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            _sut.RenameSubscription("old", "new")
+        );
+        await _consumerGroupService.Received(1).DeleteGroup("new", Arg.Any<CancellationToken>());
+        await _consumerGroupService
+            .DidNotReceive()
+            .DeleteGroup("old", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RenameSubscription_WhenNamesAreEqual_ThrowsArgumentException()
+    {
+        await Should.ThrowAsync<ArgumentException>(() => _sut.RenameSubscription("same", "same"));
     }
 
     #endregion
