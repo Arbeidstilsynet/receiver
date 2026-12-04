@@ -108,7 +108,7 @@ services:
       retries: 10
 
   clamav-web:
-    image: europe-north1-docker.pkg.dev/nais-io/nais/images/clamav-rest:latest@sha256:66f75c493fd6bb62e4a9c4654b53f47e8eada0e261201881dda8f70871cb8969
+    image: europe-north1-docker.pkg.dev/nais-io/nais/images/clamav-rest:latest@sha256:7c37927b5c18146773a7a21f6f0760d48c8cea7376dd5bf61c07572b212290ac
     container_name: clamav-web
     environment:
       DAEMON_ENDPOINT: clamav:3310
