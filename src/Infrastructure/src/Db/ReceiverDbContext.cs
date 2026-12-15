@@ -1,7 +1,6 @@
-using AppAny.Quartz.EntityFrameworkCore.Migrations;
-using AppAny.Quartz.EntityFrameworkCore.Migrations.PostgreSQL;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db.Model;
 using Microsoft.EntityFrameworkCore;
+using Quartz;
 
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db;
 
@@ -37,7 +36,12 @@ internal class ReceiverDbContext(DbContextOptions<ReceiverDbContext> dbContextOp
         // Soft-deleted documents are hidden from every query unless IgnoreQueryFilters() is used.
         modelBuilder.Entity<DocumentEntity>().HasQueryFilter(d => d.DeletedAt == null);
 
-        modelBuilder.AddQuartzPostgres();
+        // Must match the store's TablePrefix ("quartz.qrtz_") in App's AddQuartz.
+        modelBuilder.AddQuartzTables(Database.ProviderName, tables =>
+        {
+            tables.Schema = "quartz";
+            tables.TablePrefix = "QRTZ_";
+        });
     }
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
