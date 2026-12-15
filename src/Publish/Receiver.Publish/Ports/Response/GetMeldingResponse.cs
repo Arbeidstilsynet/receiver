@@ -8,7 +8,7 @@ namespace Arbeidstilsynet.Receiver.Model.Response;
 public record GetMeldingResponse
 {
     /// <summary>
-    /// The requested melding, or <c>null</c> if it was not found.
+    /// The requested melding.
     /// </summary>
     public Melding? Melding { get; init; }
 }

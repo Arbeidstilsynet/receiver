@@ -1860,7 +1860,7 @@
                 "type": "null"
               },
               {
-                "description": "The requested melding, or `null` if it was not found.",
+                "description": "The requested melding.",
                 "$ref": "#/components/schemas/Melding"
               }
             ]
