@@ -1,10 +1,7 @@
-using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db.Migrations;
 
-[DbContext(typeof(ReceiverDbContext))]
-[Migration("20261215105719_AddQuartzFiredTriggerOccurrence")]
 public partial class AddQuartzFiredTriggerOccurrence : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -21,12 +18,6 @@ public partial class AddQuartzFiredTriggerOccurrence : Migration
 
     protected override void Down(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql(
-            """
-            ALTER TABLE quartz.qrtz_fired_triggers
-                DROP COLUMN IF EXISTS occurrence_time,
-                DROP COLUMN IF EXISTS retry_attempt;
-            """
-        );
+        // Keep recovery metadata, including values from manual repairs. Older Quartz versions ignore these columns.
     }
 }
