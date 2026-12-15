@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- fix(receiver): migrate the Quartz fired-trigger schema before startup on fresh and existing PostgreSQL databases, including databases already repaired manually.
+
 ## 1.18.0
 
 ### Changed
