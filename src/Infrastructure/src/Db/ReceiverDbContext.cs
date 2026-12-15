@@ -37,7 +37,7 @@ internal class ReceiverDbContext(DbContextOptions<ReceiverDbContext> dbContextOp
         // Soft-deleted documents are hidden from every query unless IgnoreQueryFilters() is used.
         modelBuilder.Entity<DocumentEntity>().HasQueryFilter(d => d.DeletedAt == null);
 
-        modelBuilder.AddQuartz(builder => builder.UsePostgreSql());
+        modelBuilder.AddQuartzPostgres();
     }
 
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
