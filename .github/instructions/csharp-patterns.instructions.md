@@ -103,6 +103,11 @@ registered with FluentValidation. Map exceptions to status codes via `AddExcepti
   ```sh
   dotnet ef migrations add <DescriptiveName> --startup-project App/src --project Infrastructure/src -o Db/Migrations
   ```
+- Quartz's tables (`quartz.qrtz_*`) are modelled by `Quartz.EntityFrameworkCore`'s `AddQuartzTables`.
+  Keep that package on the same version as `Quartz`, and add a migration after every Quartz upgrade.
+  Quartz validates the schema on startup (`QuartzSchemaTests` covers this).
+- EF Core 11 scaffolds migration classes as `_<timestamp>_<Name>`; rename the class in both the
+  migration and its `.Designer.cs` to `<Name>` to match the existing migrations.
 - Repositories are `internal` adapters implementing `Domain.Ports.Infrastructure` interfaces.
 
 ## Observability

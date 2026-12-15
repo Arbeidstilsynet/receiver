@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 1.18.1
+
+### Fixed
+
+- fix: Receiver 1.18.0 failed to start because Quartz 4.10 rejected the `quartz` schema (missing `qrtz_fired_triggers.occurrence_time` and `retry_attempt`, #373). The new migration adds them where missing, so databases patched by hand upgrade as well.
+
+### Changed
+
+- chore(deps): the EF Core model for the Quartz tables now comes from the first-party `Quartz.EntityFrameworkCore` (kept on the same version as `Quartz`) instead of `AppAny.Quartz.EntityFrameworkCore.Migrations.PostgreSQL` (#375). The one-way `MoveToQuartzEntityFrameworkCore` migration brings existing tables to the Quartz 4.10 schema without touching their data.
+
 ## 1.18.0
 
 ### Changed

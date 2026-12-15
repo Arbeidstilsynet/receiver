@@ -26,10 +26,10 @@ docker compose -f compose.infra.yaml --profile monitoring up -d
 
 This starts (as per today) a plain postgres instance without any seed, a common valkey service as well as en emulator for the managed google cloud storage service.
 
-Before starting the actual application, we need to create quartz tables for persisting scheduled jobs (this also needs to be done whenever you have changed something withing the entity model, just remember to adjust the migration name):
+Database migrations (including the Quartz tables for persisting scheduled jobs) are applied automatically on startup. Whenever you change the entity model, or upgrade `Quartz` (the Quartz tables are modelled by `Quartz.EntityFrameworkCore`, which must stay on the same version as `Quartz`), add a migration:
 
 ```terminal
-dotnet ef migrations add InitDb --startup-project App/src --project Infrastructure/src -o Db/Migrations
+dotnet ef migrations add <MigrationName> --startup-project App/src --project Infrastructure/src -o Db/Migrations
 ```
 
 Now, start the actual asp dotnet core application:

@@ -18,6 +18,11 @@
       "matchCurrentVersion": "<11.0.0",
       "allowedVersions": "<11.0.0",
       "description": "Keep the net10.0 dependency group of the NuGet package on 10.x so .NET 10 consumers keep working"
+    },
+    {
+      "matchPackageNames": ["Quartz", "Quartz.**"],
+      "groupName": "quartz",
+      "description": "Quartz.EntityFrameworkCore models the schema of its own Quartz release, so both must stay on the same version"
     }
   ]
 }
