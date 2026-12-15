@@ -26,8 +26,7 @@ public class StorageFixture : IAsyncLifetime
 
     public StorageFixture()
     {
-        _storageContainer = new ContainerBuilder()
-            .WithImage("fsouza/fake-gcs-server:latest")
+        _storageContainer = new ContainerBuilder("fsouza/fake-gcs-server:latest")
             .WithPortBinding(StoragePort, true)
             .WithCommand("-scheme", "http", "-backend", "memory")
             .WithTmpfsMount("/data")

@@ -94,7 +94,7 @@ public class AltinnMapperTests
     {
         var summary = GetCompleteAltinnSummary();
 
-        summary = summary with { Metadata = summary.Metadata with { App = null } };
+        summary = summary with { Metadata = summary.Metadata with { App = null! } };
 
         Should
             .Throw<ArgumentException>(() => summary.MapAltinnSummaryToPostMeldingRequest(_logger))
@@ -141,7 +141,7 @@ public class AltinnMapperTests
 
         var result = summary.MapAltinnSummaryToPostMeldingRequest(_logger);
 
-        result.MainContent.FileMetadata.FileName.ShouldBe("main-data.pdf");
+        result.MainContent!.FileMetadata.FileName.ShouldBe("main-data.pdf");
         result.StructuredData!.FileMetadata.FileName.ShouldBe("structured-data.json");
         result.Attachments[0].FileMetadata.FileName.ShouldBe($"some-type_{AttachmentId}.pdf");
     }
@@ -390,7 +390,7 @@ public class AltinnMapperTests
             var arguments = call.GetArguments();
             arguments[0].ShouldBe(LogLevel.Warning);
             var state = arguments[2]
-                .ShouldBeAssignableTo<IEnumerable<KeyValuePair<string, object?>>>();
+                .ShouldBeAssignableTo<IEnumerable<KeyValuePair<string, object?>>>()!;
             state.ShouldContain(pair => pair.Key == "MetadataKey" && Equals(pair.Value, key));
             state.ShouldContain(pair =>
                 pair.Key == "DocumentId" && Equals(pair.Value, metadata.AltinnId)
@@ -427,7 +427,7 @@ public class AltinnMapperTests
 
         var result = summary.MapAltinnSummaryToPostMeldingRequest(_logger);
 
-        result.MainContent.DocumentId.ShouldBeNull();
+        result.MainContent!.DocumentId.ShouldBeNull();
         result.MainContent.Tags.Count.ShouldBe(2);
         result.MainContent.Tags["AltinnId"].ShouldBe("metadata-id");
         result.MainContent.Tags["AltinnDataType"].ShouldBe("metadata-type");
@@ -456,7 +456,7 @@ public class AltinnMapperTests
 
         var result = summary.MapAltinnSummaryToPostMeldingRequest(_logger);
 
-        result.MainContent.DocumentId.ShouldBeNull();
+        result.MainContent!.DocumentId.ShouldBeNull();
         result.MainContent.Tags.ShouldBeEmpty();
         _logger.ReceivedCalls().ShouldBeEmpty();
     }
@@ -476,7 +476,7 @@ public class AltinnMapperTests
     ) =>
         documentType switch
         {
-            "main" => request.MainContent.Tags,
+            "main" => request.MainContent!.Tags,
             "structured" => request.StructuredData!.Tags,
             "attachment" => request.Attachments[0].Tags,
             _ => throw new ArgumentOutOfRangeException(nameof(documentType)),

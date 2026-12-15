@@ -8,7 +8,7 @@ public record RedriveException
     /// <summary>
     /// Gets the valkey message id which can be used to acknowledge a message.
     /// </summary>
-    public string ValkeyMessageId { get; init; }
+    public string ValkeyMessageId { get; init; } = string.Empty;
 
     /// <summary>
     /// Gets the unique identifier of the received melding associated with the exception.

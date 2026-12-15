@@ -19,5 +19,5 @@ public record RedriveResult
     /// <summary>
     /// Gets the list of exceptions that occurred during the redrive operation.
     /// </summary>
-    public List<RedriveException> RedriveExceptions { get; init; }
+    public List<RedriveException> RedriveExceptions { get; init; } = [];
 }

@@ -61,7 +61,7 @@ public class MeldingerClientTests
 
         _handler.Request!.Method.ShouldBe(HttpMethod.Post);
         _handler.Request.RequestUri!.PathAndQuery.ShouldBe("/subscriptions/old/rename");
-        _handler.RequestBody.ShouldContain("\"NewConsumerName\":\"new\"");
+        _handler.RequestBody!.ShouldContain("\"NewConsumerName\":\"new\"");
         result.ConsumerName.ShouldBe("new");
         result.AppRegistrations.Single().AppId.ShouldBe("app");
     }

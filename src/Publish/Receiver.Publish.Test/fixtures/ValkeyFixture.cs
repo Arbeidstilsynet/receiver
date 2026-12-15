@@ -11,8 +11,7 @@ public class ValkeyFixture : IAsyncLifetime
 
     public ValkeyFixture()
     {
-        _valkeyContainer = new ContainerBuilder()
-            .WithImage("valkey/valkey:latest")
+        _valkeyContainer = new ContainerBuilder("valkey/valkey:latest")
             .WithPortBinding(ValkeyPort, true)
             .Build();
     }

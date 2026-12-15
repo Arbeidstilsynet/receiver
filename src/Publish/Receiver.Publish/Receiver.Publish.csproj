@@ -16,8 +16,11 @@
     <RepositoryType>git</RepositoryType>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <Version>1.17.2</Version>
+    <Version>1.18.0</Version>
     <TargetsForTfmSpecificBuildOutput>$(TargetsForTfmSpecificBuildOutput);CopyProjectReferencesToPackage</TargetsForTfmSpecificBuildOutput>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- NU5104: OpenTelemetry.Instrumentation.StackExchangeRedis has no stable release yet. -->
+    <NoWarn>$(NoWarn);NU5104</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Arbeidstilsynet.Common.AspNetCore.Extensions" Version="3.1.2" />

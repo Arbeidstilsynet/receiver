@@ -132,7 +132,7 @@ public class MeldingerAdapterTests
         _meldingerClient.GetDocument(melding.Id, melding.StructuredDataId!.Value).Returns(document);
         _meldingerClient
             .DownloadDocument(melding.Id, melding.StructuredDataId!.Value)
-            .Returns((Stream?)null);
+            .Returns((Stream)null!);
 
         // Act
         var result = await _sut.FetchStructuredData<TestStructuredData>(melding);
