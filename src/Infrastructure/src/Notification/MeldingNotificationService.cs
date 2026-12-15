@@ -48,7 +48,7 @@ internal class MeldingNotificationService : IMeldingNotificationService
             Activity.Current?.Id
         );
         await _subscriber.PublishAsync(
-            new RedisChannel(_valkeyConfig.StreamName, RedisChannel.PatternMode.Literal),
+            new RedisChannel(_valkeyConfig.StreamName!, RedisChannel.PatternMode.Literal),
             melding.Id.ToString()
         );
     }

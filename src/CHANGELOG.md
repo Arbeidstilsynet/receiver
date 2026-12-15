@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 1.17.2
+
+### Changed
+
+- chore: update quartz postgres extensions to latest v3
+
 ## 1.17.1
 
 ### Changed
