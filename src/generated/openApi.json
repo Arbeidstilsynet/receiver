@@ -1772,9 +1772,11 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Document"
-            }
+            },
+            "description": "The documents of the melding."
           }
-        }
+        },
+        "description": "Response containing all documents that belong to a melding."
       },
       "GetAllMeldingerResponse": {
         "required": [
@@ -1790,7 +1792,8 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Melding"
-            }
+            },
+            "description": "The meldinger on the current page."
           },
           "pageNumber": {
             "pattern": "^-?(?:0|[1-9]\\d*)$",
@@ -1798,6 +1801,7 @@
               "integer",
               "string"
             ],
+            "description": "The current page number (1-based).",
             "format": "int32"
           },
           "pageSize": {
@@ -1806,6 +1810,7 @@
               "integer",
               "string"
             ],
+            "description": "The maximum number of meldinger per page.",
             "format": "int32"
           },
           "totalRecords": {
@@ -1814,6 +1819,7 @@
               "integer",
               "string"
             ],
+            "description": "The total number of meldinger across all pages.",
             "format": "int32"
           },
           "totalPages": {
@@ -1822,9 +1828,11 @@
               "integer",
               "string"
             ],
+            "description": "The total number of pages.",
             "format": "int32"
           }
-        }
+        },
+        "description": "A paginated list of meldinger."
       },
       "GetMeldingByShortIdConflictResponse": {
         "required": [
@@ -1852,11 +1860,13 @@
                 "type": "null"
               },
               {
+                "description": "The requested melding, or `null` if it was not found.",
                 "$ref": "#/components/schemas/Melding"
               }
             ]
           }
-        }
+        },
+        "description": "Response containing a single melding."
       },
       "IFormFile": {
         "type": "string",
@@ -1979,9 +1989,11 @@
         "properties": {
           "meldingId": {
             "type": "string",
+            "description": "The unique identifier of the received melding.",
             "format": "uuid"
           }
-        }
+        },
+        "description": "Response returned after a melding has been received."
       },
       "ProblemDetails": {
         "type": "object",

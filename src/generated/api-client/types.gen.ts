@@ -116,15 +116,39 @@ export type FileMetadata = {
 
 export type FileScanResult = 'NotApplicable' | 'Pending' | 'Clean' | 'Infected';
 
+/**
+ * Response containing all documents that belong to a melding.
+ */
 export type GetAllDocumentsResponse = {
+    /**
+     * The documents of the melding.
+     */
     documents?: Array<Document>;
 };
 
+/**
+ * A paginated list of meldinger.
+ */
 export type GetAllMeldingerResponse = {
+    /**
+     * The meldinger on the current page.
+     */
     items: Array<Melding>;
+    /**
+     * The current page number (1-based).
+     */
     pageNumber: number | string;
+    /**
+     * The maximum number of meldinger per page.
+     */
     pageSize: number | string;
+    /**
+     * The total number of meldinger across all pages.
+     */
     totalRecords: number | string;
+    /**
+     * The total number of pages.
+     */
     totalPages: number | string;
 };
 
@@ -140,6 +164,9 @@ export type GetMeldingByShortIdConflictResponse = {
     matchingMeldingIds: Array<string>;
 };
 
+/**
+ * Response containing a single melding.
+ */
 export type GetMeldingResponse = {
     melding?: null | Melding;
 };
@@ -176,7 +203,13 @@ export type NonCompletedInstancesResult = {
     nonCompletedInstances: Array<AltinnMetadata>;
 };
 
+/**
+ * Response returned after a melding has been received.
+ */
 export type PostMeldingResponse = {
+    /**
+     * The unique identifier of the received melding.
+     */
     meldingId?: string;
 };
 

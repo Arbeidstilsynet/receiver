@@ -22,6 +22,7 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <RootNamespace>Arbeidstilsynet.MeldingerReceiver.Infrastructure</RootNamespace>
     <AssemblyName>MeldingerReceiver.Infrastructure</AssemblyName>
   </PropertyGroup>

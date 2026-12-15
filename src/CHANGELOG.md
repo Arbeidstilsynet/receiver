@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## 1.18.0
+
+### Changed
+
+- build: `TreatWarningsAsErrors` is enabled in all projects and all existing build warnings are fixed.
+- docs(nuget): added missing XML documentation for public types in `Arbeidstilsynet.Receiver`.
+- fix(nuget): `RedriveException.ValkeyMessageId` defaults to an empty string and `RedriveResult.RedriveExceptions` to an empty list instead of `null`.
+
+### Security
+
+- chore(deps): pin `Microsoft.Bcl.Cryptography` to `11.0.1` ([GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)).
+
 ## 1.17.2
 
 ### Changed

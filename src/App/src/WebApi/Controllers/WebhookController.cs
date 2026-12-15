@@ -2,10 +2,8 @@ using Arbeidstilsynet.Common.Altinn.Model.Api.Request;
 using Arbeidstilsynet.Common.Altinn.Ports.Adapter;
 using Arbeidstilsynet.MeldingerReceiver.App.Extensions;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.App;
-using Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
 using Arbeidstilsynet.Receiver.Model.Response;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Options;
 
 namespace Arbeidstilsynet.MeldingerReceiver.App.WebApi.Controllers;
 
@@ -14,7 +12,6 @@ namespace Arbeidstilsynet.MeldingerReceiver.App.WebApi.Controllers;
 public class WebhookController(
     IMeldingService meldingService,
     IAltinnSubscriptionAdapter altinnAdapter,
-    IOptions<InfrastructureConfiguration> options,
     ApiMeters apiMeters,
     ILogger<WebhookController> logger
 ) : ControllerBase

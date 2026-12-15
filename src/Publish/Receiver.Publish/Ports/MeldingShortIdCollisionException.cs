@@ -1,7 +1,7 @@
 namespace Arbeidstilsynet.Receiver.Model;
 
 /// <summary>
-/// Thrown by <see cref="IMeldingerClient.GetMeldingByShortId"/> when a short id matches more than one melding.
+/// Thrown by <see cref="Ports.IMeldingerClient.GetMeldingByShortId"/> when a short id matches more than one melding.
 /// A short id (the trailing 12 hex characters of a melding GUID) is not guaranteed to be unique.
 /// </summary>
 public class MeldingShortIdCollisionException : Exception

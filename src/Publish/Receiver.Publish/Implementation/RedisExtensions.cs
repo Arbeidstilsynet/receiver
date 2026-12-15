@@ -122,7 +122,7 @@ internal static class RedisExtensions
             unsuccessfulMessages.Add(
                 new RedriveException()
                 {
-                    ValkeyMessageId = messageId,
+                    ValkeyMessageId = messageId.ToString(),
                     MeldingId = melding.Id,
                     ExceptionMessage = e.Message,
                     TraceId = activity?.TraceId.ToString(),

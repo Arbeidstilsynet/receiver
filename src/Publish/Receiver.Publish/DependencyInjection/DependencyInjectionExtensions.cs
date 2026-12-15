@@ -94,6 +94,11 @@ public static class DependencyInjectionExtensions
         return services;
     }
 
+    /// <summary>
+    /// Registers OpenTelemetry tracing for the receiver client, including the receiver activity source and Redis instrumentation.
+    /// </summary>
+    /// <param name="services">The service collection to register instrumentation in.</param>
+    /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
     public static IServiceCollection AddReceiverInstrumentation(this IServiceCollection services)
     {
         services
