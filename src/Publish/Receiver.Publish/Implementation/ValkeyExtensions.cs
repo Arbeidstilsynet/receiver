@@ -8,7 +8,7 @@ using Microsoft.Extensions.Logging;
 
 namespace Arbeidstilsynet.Receiver.Implementation;
 
-internal static class RedisExtensions
+internal static class ValkeyExtensions
 {
     public static async Task EnsureConsumerGroupExists(
         this Valkey.Glide.IDatabase database,

@@ -8,14 +8,14 @@ using Shouldly;
 
 namespace Arbeidstilsynet.Receiver.Test;
 
-public class RedisExtensionsTests : IDisposable
+public class ValkeyExtensionsTests : IDisposable
 {
     private readonly IMeldingerClient _client = Substitute.For<IMeldingerClient>();
     private readonly IMeldingerConsumer _consumer = Substitute.For<IMeldingerConsumer>();
     private readonly IMeldingerConsumer _scopedConsumer = Substitute.For<IMeldingerConsumer>();
     private readonly ServiceProvider _services;
 
-    public RedisExtensionsTests()
+    public ValkeyExtensionsTests()
     {
         _services = new ServiceCollection()
             .AddMetrics()
