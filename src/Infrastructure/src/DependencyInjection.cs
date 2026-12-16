@@ -12,7 +12,7 @@ using MapsterMapper;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using StackExchange.Redis;
+using Valkey.Glide;
 
 // ReSharper disable once CheckNamespace
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
@@ -73,6 +73,17 @@ public record ValkeyConfiguration
     public string? StreamName { get; set; }
 
     public string? MessageKey { get; set; }
+
+    /// <summary>
+    /// OTLP endpoint for Valkey GLIDE's native command tracing. Tracing is disabled when not set.
+    /// Supports <c>grpc://</c>, <c>http(s)://</c> and <c>file://</c> endpoints.
+    /// </summary>
+    public string? TracesEndpoint { get; init; }
+
+    /// <summary>
+    /// Percentage (0-100) of Valkey commands to trace when <see cref="TracesEndpoint"/> is set. GLIDE defaults to 1.
+    /// </summary>
+    public uint? TracesSamplePercentage { get; init; }
 }
 
 public record VirusScanConfiguration
@@ -110,11 +121,14 @@ public static class DependencyInjection
             !string.IsNullOrEmpty(infrastructureConfiguration.ValkeyConfiguration?.ConnectionString)
         )
         {
-            services.AddSingleton<IConnectionMultiplexer>(
-                ConnectionMultiplexer.Connect(
-                    infrastructureConfiguration.ValkeyConfiguration.ConnectionString,
-                    options => options.AbortOnConnectFail = false
-                )
+            ValkeyTracing.Initialize(infrastructureConfiguration.ValkeyConfiguration);
+            var valkeyConnectionString = infrastructureConfiguration
+                .ValkeyConfiguration
+                .ConnectionString;
+            // Connect lazily: GLIDE throws if valkey is unreachable, and a failed singleton
+            // factory is retried on the next resolve, so the app can start without valkey.
+            services.AddSingleton<IConnectionMultiplexer>(_ =>
+                ConnectionMultiplexer.Connect(valkeyConnectionString)
             );
             services.AddScoped<IMeldingNotificationService, MeldingNotificationService>();
             services.AddSingleton<IConsumerGroupService, ValkeyConsumerGroupService>();

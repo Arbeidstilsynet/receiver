@@ -2,7 +2,7 @@ using System.Text.Json;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
 using Arbeidstilsynet.Receiver.Ports;
 using Microsoft.Extensions.Logging;
-using StackExchange.Redis;
+using Valkey.Glide;
 
 namespace Arbeidstilsynet.Receiver.Implementation;
 
@@ -31,12 +31,17 @@ internal class ValkeyConsumer : IValkeyConsumer
 
         await _db.EnsureConsumerGroupExists(streamName, groupName);
 
-        var results = await _db.StreamReadGroupAsync(
-            key: streamName,
-            groupName: groupName,
-            consumerName: DefaultConsumerName,
-            position: ">",
-            count: 10
+        var results = await ValkeyCommandTracing.Trace(
+            "XREADGROUP",
+            IConstants.Stream.StreamName,
+            () =>
+                _db.StreamReadGroupAsync(
+                    key: streamName,
+                    groupName: groupName,
+                    consumerName: DefaultConsumerName,
+                    position: StreamPosition.UndeliveredMessages,
+                    count: 10
+                )
         );
 
         var (matchedEntries, excludedEntries) = results.GetMeldinger(
@@ -65,15 +70,20 @@ internal class ValkeyConsumer : IValkeyConsumer
     {
         var groupName = GetGroupName(consumerManifest);
         List<StreamEntry> streamEntries = [];
-        RedisValue position = "0-0";
+        ValkeyValue position = StreamPosition.Beginning;
         while (true)
         {
-            var page = await _db.StreamReadGroupAsync(
-                key: IConstants.Stream.StreamName,
-                groupName: groupName,
-                consumerName: DefaultConsumerName,
-                position: position,
-                count: PendingPageSize
+            var page = await ValkeyCommandTracing.Trace(
+                "XREADGROUP",
+                IConstants.Stream.StreamName,
+                () =>
+                    _db.StreamReadGroupAsync(
+                        key: IConstants.Stream.StreamName,
+                        groupName: groupName,
+                        consumerName: DefaultConsumerName,
+                        position: position,
+                        count: PendingPageSize
+                    )
             );
             streamEntries.AddRange(page);
             if (page.Length < PendingPageSize)
@@ -85,28 +95,18 @@ internal class ValkeyConsumer : IValkeyConsumer
         return streamEntries.GetMeldinger(consumerManifest, out _, _logger).MatchedEntries;
     }
 
-    public Dictionary<MessageId, Melding> GetPendingMessages(ConsumerManifest consumerManifest)
+    public async Task<long> GetPendingMessageCountAsync(ConsumerManifest consumerManifest)
     {
+        const string streamName = IConstants.Stream.StreamName;
         var groupName = GetGroupName(consumerManifest);
-        List<StreamEntry> streamEntries = [];
-        RedisValue position = "0-0";
-        while (true)
+        // Not traced: this runs on every metrics collection without a parent trace.
+        if (!await _db.KeyExistsAsync(streamName))
         {
-            var page = _db.StreamReadGroup(
-                key: IConstants.Stream.StreamName,
-                groupName: groupName,
-                consumerName: DefaultConsumerName,
-                position: position,
-                count: PendingPageSize
-            );
-            streamEntries.AddRange(page);
-            if (page.Length < PendingPageSize)
-            {
-                break;
-            }
-            position = page[^1].Id;
+            return 0;
         }
-        return streamEntries.GetMeldinger(consumerManifest, out _, _logger).MatchedEntries;
+
+        var groups = await _db.StreamGroupInfoAsync(streamName);
+        return groups.FirstOrDefault(g => g.Name == groupName).PendingMessageCount;
     }
 
     public Task<long> AcknowledgeMessageAsync(
@@ -115,7 +115,9 @@ internal class ValkeyConsumer : IValkeyConsumer
     )
     {
         var groupName = GetGroupName(consumerManifest);
-        return _db.StreamAcknowledgeAsync(IConstants.Stream.StreamName, groupName, messageId);
+        return ValkeyCommandTracing.Trace("XACK", IConstants.Stream.StreamName, () =>
+            _db.StreamAcknowledgeAsync(IConstants.Stream.StreamName, groupName, messageId)
+        );
     }
 
     public async Task<long> AcknowledgeMessagesAsync(
@@ -124,12 +126,14 @@ internal class ValkeyConsumer : IValkeyConsumer
     )
     {
         var groupName = GetGroupName(consumerManifest);
-        var messageIdsToAcknowledge = messageIds.ToArray();
+        var messageIdsToAcknowledge = messageIds.Select(id => (ValkeyValue)id).ToArray();
 
-        var ackCount = await _db.StreamAcknowledgeAsync(
-            IConstants.Stream.StreamName,
-            groupName,
-            messageIdsToAcknowledge
+        var ackCount = await ValkeyCommandTracing.Trace("XACK", IConstants.Stream.StreamName, () =>
+            _db.StreamAcknowledgeAsync(
+                IConstants.Stream.StreamName,
+                groupName,
+                messageIdsToAcknowledge
+            )
         );
 
         return ackCount;
@@ -202,7 +206,7 @@ file static class ValkeyConsumerExtensions
                 StringComparison.OrdinalIgnoreCase
             );
         }
-        foreach (var entry in entries.ToDictionary(e => e.Id, e => e.GetMelding(logger)))
+        foreach (var entry in entries.ToDictionary(e => e.Id.ToString(), e => e.GetMelding(logger)))
         {
             if (entry.Value is null)
             {

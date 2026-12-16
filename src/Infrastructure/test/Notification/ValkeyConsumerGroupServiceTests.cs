@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Notification;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Test.fixtures;
@@ -5,7 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Shouldly;
-using StackExchange.Redis;
+using Valkey.Glide;
 
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Test.Notification;
 
@@ -33,7 +34,7 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
     public async Task CopyGroup_PreservesLastDeliveredIdAndPendingMessages()
     {
         // Arrange: 6 messages, source has read 5, acknowledged 1, 3 and 4 -> pending: 2, 5; unread: 6
-        var ids = new List<RedisValue>();
+        var ids = new List<ValkeyValue>();
         for (var i = 1; i <= 6; i++)
         {
             ids.Add(await _db.StreamAddAsync(_streamName, "melding", $"m{i}"));
@@ -51,7 +52,12 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
         newGroup.LastDeliveredId.ShouldBe(ids[4].ToString());
         newGroup.PendingMessageCount.ShouldBe(2);
 
-        var pending = await _db.StreamPendingMessagesAsync(_streamName, "new", 10, RedisValue.Null);
+        var pending = await _db.StreamPendingMessagesAsync(
+            _streamName,
+            "new",
+            10,
+            ValkeyValue.Null
+        );
         pending.Select(p => p.MessageId).ShouldBe([ids[1], ids[4]]);
 
         var unread = await _db.StreamReadGroupAsync(_streamName, "new", "consumer_1", ">", 10);
@@ -144,5 +150,42 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
 
         // Assert
         (await _sut.GetGroupInfo("old", TestContext.Current.CancellationToken)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task ValkeyCommands_AreTracedAsChildSpansOfTheCurrentActivity()
+    {
+        // Arrange
+        using var parentSource = new ActivitySource($"test-{Guid.NewGuid():N}");
+        var recorded = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name is "Infrastructure" || source == parentSource,
+            Sample = (ref _) => ActivitySamplingResult.AllDataAndRecorded,
+            ActivityStopped = activity =>
+            {
+                lock (recorded)
+                {
+                    recorded.Add(activity);
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        // Act
+        using (var parent = parentSource.StartActivity("request"))
+        {
+            await _sut.GetGroupInfo("missing", TestContext.Current.CancellationToken);
+        }
+
+        // Assert
+        var parentActivity = recorded.Where(a => a.Source == parentSource).ShouldHaveSingleItem();
+        var command = recorded
+            .Where(a => a.ParentSpanId == parentActivity.SpanId)
+            .ShouldHaveSingleItem();
+        command.DisplayName.ShouldBe($"EXISTS {_streamName}");
+        command.Kind.ShouldBe(ActivityKind.Client);
+        command.TraceId.ShouldBe(parentActivity.TraceId);
+        command.GetTagItem("db.system.name").ShouldBe("valkey");
     }
 }

@@ -5,7 +5,7 @@ using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using StackExchange.Redis;
+using Valkey.Glide;
 
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Notification;
 
@@ -34,12 +34,14 @@ internal class MeldingNotificationService : IMeldingNotificationService
     {
         melding.AddInternalTag("rootTraceId", Activity.Current?.TraceId.ToString() ?? "");
         melding.AddInternalTag("rootTraceParent", Activity.Current?.ParentId ?? "");
-        var result = await _db.StreamAddAsync(
-            _valkeyConfig.StreamName,
-            new NameValueEntry[]
-            {
-                new(_valkeyConfig.MessageKey, JsonSerializer.Serialize(melding)),
-            }
+        var result = await ValkeyCommandTracing.Trace("XADD", _valkeyConfig.StreamName, () =>
+            _db.StreamAddAsync(
+                _valkeyConfig.StreamName,
+                new NameValueEntry[]
+                {
+                    new(_valkeyConfig.MessageKey, JsonSerializer.Serialize(melding)),
+                }
+            )
         );
         _logger.LogInformation(
             "Successfully added notification with message id {MessageId} to stream {StreamName}. Activity id was {ActivityId}.",
@@ -47,9 +49,11 @@ internal class MeldingNotificationService : IMeldingNotificationService
             _valkeyConfig.StreamName,
             Activity.Current?.Id
         );
-        await _subscriber.PublishAsync(
-            new RedisChannel(_valkeyConfig.StreamName!, RedisChannel.PatternMode.Literal),
-            melding.Id.ToString()
+        await ValkeyCommandTracing.Trace("PUBLISH", _valkeyConfig.StreamName, () =>
+            _subscriber.PublishAsync(
+                ValkeyChannel.Literal(_valkeyConfig.StreamName!),
+                melding.Id.ToString()
+            )
         );
     }
 }

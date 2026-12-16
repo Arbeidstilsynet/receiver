@@ -11,17 +11,29 @@ namespace Arbeidstilsynet.Receiver.Implementation;
 internal static class RedisExtensions
 {
     public static async Task EnsureConsumerGroupExists(
-        this StackExchange.Redis.IDatabase database,
+        this Valkey.Glide.IDatabase database,
         string streamName,
         string groupName
     )
     {
         if (
-            !await database.KeyExistsAsync(streamName)
-            || (await database.StreamGroupInfoAsync(streamName)).All(x => x.Name != groupName)
+            !await ValkeyCommandTracing.Trace("EXISTS", streamName, () =>
+                database.KeyExistsAsync(streamName)
+            )
+            || (
+                await ValkeyCommandTracing.Trace("XINFO GROUPS", streamName, () =>
+                    database.StreamGroupInfoAsync(streamName)
+                )
+            ).All(x => x.Name != groupName)
         )
         {
-            await database.StreamCreateConsumerGroupAsync(streamName, groupName, "0-0");
+            await ValkeyCommandTracing.Trace("XGROUP CREATE", streamName, () =>
+                database.StreamCreateConsumerGroupAsync(
+                    streamName,
+                    groupName,
+                    Valkey.Glide.StreamPosition.Beginning
+                )
+            );
         }
     }
 

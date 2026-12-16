@@ -53,6 +53,14 @@ registers everything except the background listener.
 > (see [above](#-this-client-integrates-with-a-meldingerreceiver-container)), and
 > `ConnectionString` must reference the same Valkey instance the container is connected to.
 
+The client talks to Valkey through [Valkey GLIDE](https://glide.valkey.io/), which ships a native
+library for Windows, macOS and glibc-based Linux (x64/arm64). Alpine (musl) images are not supported.
+Valkey commands issued by the client are traced as child spans on the `AT.Common.MeldingerReceiver`
+activity source (registered by `AddReceiverInstrumentation()`). `ValkeyConfiguration.TracesEndpoint`
+(for example `grpc://otel-collector:4317`) and `TracesSamplePercentage` (default 1) additionally enable
+GLIDE's native exporter, but those spans are not linked to your application's traces until
+[valkey-glide-csharp#162](https://github.com/valkey-io/valkey-glide-csharp/issues/162) is resolved.
+
 ### 2. Implement `IMeldingerConsumer`
 
 `IMeldingerConsumer` is the single contract you implement. It tells the receiver **what** your
@@ -194,6 +202,5 @@ Omitting the query filter (or supplying an empty array) preserves the endpoint's
 behaviour. The query parameter is also exposed in the consumer host's generated OpenAPI.
 
 For programmatic use, inject `IMeldingerRedriver` and call
-`RedrivePendingMessages(IReadOnlyCollection<MessageId> messageIds)` (`MessageId` is
-`StackExchange.Redis.RedisValue`). Unlike the HTTP endpoint, an **empty collection redrives
+`RedrivePendingMessages(IReadOnlyCollection<string> messageIds)` with the stream message IDs. Unlike the HTTP endpoint, an **empty collection redrives
 nothing**; use the parameterless `RedrivePendingMessages()` to retry everything.

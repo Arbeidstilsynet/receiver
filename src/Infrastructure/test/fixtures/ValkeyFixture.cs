@@ -1,6 +1,6 @@
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
-using StackExchange.Redis;
+using Valkey.Glide;
 
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Test.fixtures;
 
@@ -18,7 +18,7 @@ public class ValkeyFixture : IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         await _valkeyContainer.StartAsync();
-        ConnectionMultiplexer = await StackExchange.Redis.ConnectionMultiplexer.ConnectAsync(
+        ConnectionMultiplexer = await Valkey.Glide.ConnectionMultiplexer.ConnectAsync(
             $"{_valkeyContainer.Hostname}:{_valkeyContainer.GetMappedPublicPort(ValkeyPort)}"
         );
     }

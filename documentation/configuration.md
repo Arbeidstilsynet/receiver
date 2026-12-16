@@ -22,6 +22,8 @@
 | Infrastructure__DocumentStorageConfiguration__AuthRequired       | no       | true                                                                                  |
 | Infrastructure__DocumentStorageConfiguration__BucketName         | yes      | test-bucket                                                                           |
 | Infrastructure__ValkeyConfiguration__ConnectionString            | yes      | valkey:6379                                                                           |
+| Infrastructure__ValkeyConfiguration__TracesEndpoint              | no***    | grpc://monitoring_otel:4317                                                           |
+| Infrastructure__ValkeyConfiguration__TracesSamplePercentage      | no       | 1                                                                                     |
 | Infrastructure__VirusScanConfiguration__BaseUrl                  | yes      | <http://clamav-web:8080/>                                                             |
 | Infrastructure__AppDomain                                        | yes      | <http://receiver-api:8080>                                                            |
 | Infrastructure__SkipVirusScan                                    | no       | false                                                                                 |
@@ -31,6 +33,12 @@
 
 \** Production always targets Altinn Production. Staging defaults to Tt02. Other host
 environments must explicitly select an Altinn target (`Local`, `Tt02`, or `Production`).
+
+\*** Valkey commands are already traced as child spans of the request trace (`Infrastructure` activity
+source). `TracesEndpoint` additionally enables the Valkey GLIDE client's native exporter (`grpc://`,
+`http(s)://` or `file://`), whose spans are **not** linked to the request traces until
+[valkey-glide-csharp#162](https://github.com/valkey-io/valkey-glide-csharp/issues/162) is resolved, so keep it
+unset for now. `TracesSamplePercentage` (0-100) defaults to 1.
 
 ## Optional configuration for local Altinn tests
 

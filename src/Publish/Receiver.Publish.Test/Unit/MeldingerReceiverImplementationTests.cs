@@ -7,7 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Shouldly;
-using StackExchange.Redis;
+using Valkey.Glide;
 using Xunit.Microsoft.DependencyInjection.Abstracts;
 
 namespace Arbeidstilsynet.Receiver.Test;
@@ -222,7 +222,10 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         );
 
         //act
-        var ackCount = await _valkeyConsumer.AcknowledgeMessageAsync(consumerManifest, messageId);
+        var ackCount = await _valkeyConsumer.AcknowledgeMessageAsync(
+            consumerManifest,
+            messageId.ToString()
+        );
         //assert
         ackCount.ShouldBe(0);
     }
@@ -250,7 +253,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             ],
         };
         await CreateConsumerGroupAtStreamEnd(manifest);
-        var pending = new Dictionary<RedisValue, Melding>();
+        var pending = new Dictionary<string, Melding>();
         for (var i = 0; i < count; i++)
         {
             var melding = new Melding
@@ -264,13 +267,13 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
                 IConstants.Stream.StreamName,
                 [new(IConstants.Stream.MessageKey, JsonSerializer.Serialize(melding))]
             );
-            pending.Add(id, melding);
+            pending.Add(id.ToString(), melding);
         }
         await _testDatabase.StreamReadGroupAsync(
             IConstants.Stream.StreamName,
             manifest.ConsumerName,
             "consumer_1",
-            ">",
+            StreamPosition.UndeliveredMessages,
             count: count
         );
 
@@ -308,16 +311,15 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             await consumer.DidNotReceive().ConsumeMelding(pending.First().Value);
         }
         var expectedRemaining = redriveAll
-            ? new Dictionary<RedisValue, Melding>()
+            ? new Dictionary<string, Melding>()
             : pending.Where(kvp => kvp.Key != selected.Key).ToDictionary();
         var asyncPending = await _valkeyConsumer.GetPendingMessagesAsync(manifest);
-        var syncPending = _valkeyConsumer.GetPendingMessages(manifest);
+        var pendingCount = await _valkeyConsumer.GetPendingMessageCountAsync(manifest);
         asyncPending.Keys.ShouldBe(expectedRemaining.Keys);
-        syncPending.Keys.ShouldBe(expectedRemaining.Keys);
+        pendingCount.ShouldBe(expectedRemaining.Count);
         foreach (var (id, melding) in expectedRemaining)
         {
             asyncPending[id].ShouldBeEquivalentTo(melding);
-            syncPending[id].ShouldBeEquivalentTo(melding);
         }
         var pendingInfo = await _testDatabase.StreamPendingAsync(
             IConstants.Stream.StreamName,

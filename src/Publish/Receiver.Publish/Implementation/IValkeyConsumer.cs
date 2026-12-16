@@ -1,4 +1,4 @@
-global using MessageId = StackExchange.Redis.RedisValue;
+global using MessageId = string;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
 
 namespace Arbeidstilsynet.Receiver.Ports;
@@ -24,11 +24,11 @@ internal interface IValkeyConsumer
     Task<Dictionary<MessageId, Melding>> GetPendingMessagesAsync(ConsumerManifest consumerManifest);
 
     /// <summary>
-    /// Gets all notifications which have been read but not acknowledged yet for the consuming group.
+    /// Gets the number of notifications which have been read but not acknowledged yet for the consuming group.
     /// </summary>
-    /// <param name="consumerManifest">The consumer manifest. Used both for filtering messages and to create a consumer group.</param>
-    /// <returns>A dictionary mapping message IDs to pending <see cref="Melding"/> objects.</returns>
-    Dictionary<MessageId, Melding> GetPendingMessages(ConsumerManifest consumerManifest);
+    /// <param name="consumerManifest">The consumer manifest identifying the consumer group.</param>
+    /// <returns>The pending message count, or 0 if the stream or consumer group does not exist.</returns>
+    Task<long> GetPendingMessageCountAsync(ConsumerManifest consumerManifest);
 
     /// <summary>
     /// Acknowledges a pending message to remove it from the pending messages list for the consuming group.

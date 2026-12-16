@@ -4,10 +4,6 @@
     <PackageReference Include="FluentValidation" Version="12.2.0" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.1" />
     <PackageReference Include="FluentValidation.DependencyInjectionExtensions" Version="12.2.0" />
-    <PackageReference
-      Include="OpenTelemetry.Instrumentation.StackExchangeRedis"
-      Version="1.15.1-beta.2"
-    />
     <PackageReference Include="Arbeidstilsynet.Common.Altinn" Version="4.4.1" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="11.0.1">
       <PrivateAssets>all</PrivateAssets>

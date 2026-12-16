@@ -6,7 +6,7 @@ using Arbeidstilsynet.Receiver.Ports;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using StackExchange.Redis;
+using Valkey.Glide;
 
 namespace Arbeidstilsynet.Receiver.Implementation;
 
@@ -44,14 +44,7 @@ internal class ReceiverListener(IServiceScopeFactory serviceScopeFactory) : Back
 
         var _ = apiMeters._meter.CreateObservableUpDownCounter(
             "meldinger_consumer_pending_melding_count",
-            () =>
-                new Measurement<long>(
-                    valkey.GetPendingMessages(consumer.ConsumerManifest).Count,
-                    new KeyValuePair<string, object?>(
-                        "consumerName",
-                        consumer.ConsumerManifest.ConsumerName
-                    )
-                ),
+            () => ObservePendingMessageCount(valkey, consumer.ConsumerManifest, logger),
             "meldinger",
             "Counts the number of pending meldinger"
         );
@@ -195,18 +188,46 @@ internal class ReceiverListener(IServiceScopeFactory serviceScopeFactory) : Back
         }
     }
 
-    private async Task<Channel<RedisValue>> CreateSubscriptionWriter(
+    private static IEnumerable<Measurement<long>> ObservePendingMessageCount(
+        IValkeyConsumer valkey,
+        ConsumerManifest consumerManifest,
+        ILogger<ReceiverListener> logger
+    )
+    {
+        try
+        {
+            // Observable instrument callbacks are synchronous, and GLIDE only offers an async API.
+            var count = valkey
+                .GetPendingMessageCountAsync(consumerManifest)
+                .GetAwaiter()
+                .GetResult();
+            return
+            [
+                new Measurement<long>(
+                    count,
+                    new KeyValuePair<string, object?>("consumerName", consumerManifest.ConsumerName)
+                ),
+            ];
+        }
+        catch (Exception e)
+        {
+            logger.LogWarning(e, "Could not read the pending message count from valkey.");
+            return [];
+        }
+    }
+
+    private async Task<Channel<ValkeyValue>> CreateSubscriptionWriter(
         IConnectionMultiplexer connectionMultiplexer,
         ILogger<ReceiverListener> logger
     )
     {
         var sub = connectionMultiplexer.GetSubscriber();
-        var channel = Channel.CreateUnbounded<RedisValue>(
+        var channel = Channel.CreateUnbounded<ValkeyValue>(
             new UnboundedChannelOptions() { SingleWriter = false, SingleReader = true }
         );
 
         await sub.SubscribeAsync(
-            new RedisChannel(IConstants.Stream.StreamName, RedisChannel.PatternMode.Literal),
+            ValkeyChannel.Literal(IConstants.Stream.StreamName),
             (_, meldingId) =>
             {
                 if (!channel.Writer.TryWrite(meldingId))
