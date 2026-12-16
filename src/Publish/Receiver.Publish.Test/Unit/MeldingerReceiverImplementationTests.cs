@@ -21,7 +21,11 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         : base(testOutputHelper, fixture)
     {
         _valkeyConsumer = fixture.GetService<IValkeyConsumer>(testOutputHelper)!;
-        _testDatabase = fixture.GetService<IConnectionMultiplexer>(testOutputHelper)!.GetDatabase();
+        _testDatabase = fixture
+            .GetService<ValkeyConnection>(testOutputHelper)!
+            .GetDatabaseAsync()
+            .GetAwaiter()
+            .GetResult();
     }
 
     [Theory]
