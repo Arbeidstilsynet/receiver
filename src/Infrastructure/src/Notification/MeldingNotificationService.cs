@@ -11,31 +11,30 @@ namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Notification;
 
 internal class MeldingNotificationService : IMeldingNotificationService
 {
-    private readonly IDatabase _db;
+    private readonly ValkeyConnection _valkeyConnection;
     private readonly ILogger<MeldingNotificationService> _logger;
-
-    private readonly ISubscriber _subscriber;
 
     private readonly ValkeyConfiguration _valkeyConfig;
 
     public MeldingNotificationService(
-        IConnectionMultiplexer connectionMultiplexer,
+        ValkeyConnection valkeyConnection,
         ILogger<MeldingNotificationService> logger,
         IOptions<InfrastructureConfiguration> options
     )
     {
-        _db = connectionMultiplexer.GetDatabase();
+        _valkeyConnection = valkeyConnection;
         _logger = logger;
         _valkeyConfig = options.Value.ValkeyConfiguration;
-        _subscriber = connectionMultiplexer.GetSubscriber();
     }
 
     public async Task NotifyMeldingProcessed(Melding melding)
     {
         melding.AddInternalTag("rootTraceId", Activity.Current?.TraceId.ToString() ?? "");
         melding.AddInternalTag("rootTraceParent", Activity.Current?.ParentId ?? "");
+        var connection = await _valkeyConnection.GetAsync();
+        var db = connection.GetDatabase();
         var result = await ValkeyCommandTracing.Trace("XADD", _valkeyConfig.StreamName, () =>
-            _db.StreamAddAsync(
+            db.StreamAddAsync(
                 _valkeyConfig.StreamName,
                 new NameValueEntry[]
                 {
@@ -50,10 +49,12 @@ internal class MeldingNotificationService : IMeldingNotificationService
             Activity.Current?.Id
         );
         await ValkeyCommandTracing.Trace("PUBLISH", _valkeyConfig.StreamName, () =>
-            _subscriber.PublishAsync(
-                ValkeyChannel.Literal(_valkeyConfig.StreamName!),
-                melding.Id.ToString()
-            )
+            connection
+                .GetSubscriber()
+                .PublishAsync(
+                    ValkeyChannel.Literal(_valkeyConfig.StreamName!),
+                    melding.Id.ToString()
+                )
         );
     }
 }

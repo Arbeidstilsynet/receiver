@@ -24,7 +24,7 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
             new ValkeyConfiguration { ConnectionString = "unused", StreamName = _streamName }
         );
         _sut = new ValkeyConsumerGroupService(
-            fixture.ConnectionMultiplexer,
+            new ValkeyConnection(() => Task.FromResult(fixture.ConnectionMultiplexer)),
             Options.Create(config),
             NullLogger<ValkeyConsumerGroupService>.Instance
         );

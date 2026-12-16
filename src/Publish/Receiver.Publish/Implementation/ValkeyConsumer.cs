@@ -11,15 +11,12 @@ internal class ValkeyConsumer : IValkeyConsumer
     private readonly ILogger<ValkeyConsumer> _logger;
     private const string DefaultConsumerName = "consumer_1";
     private const int PendingPageSize = 10;
-    private readonly IDatabase _db;
+    private readonly ValkeyConnection _valkeyConnection;
 
-    public ValkeyConsumer(
-        IConnectionMultiplexer connectionMultiplexer,
-        ILogger<ValkeyConsumer> logger
-    )
+    public ValkeyConsumer(ValkeyConnection valkeyConnection, ILogger<ValkeyConsumer> logger)
     {
         _logger = logger;
-        _db = connectionMultiplexer.GetDatabase();
+        _valkeyConnection = valkeyConnection;
     }
 
     public async Task<Dictionary<MessageId, Melding>> GetNotificationsAsync(
@@ -28,14 +25,15 @@ internal class ValkeyConsumer : IValkeyConsumer
     {
         const string streamName = IConstants.Stream.StreamName;
         var groupName = GetGroupName(consumerManifest);
+        var db = await _valkeyConnection.GetDatabaseAsync();
 
-        await _db.EnsureConsumerGroupExists(streamName, groupName);
+        await db.EnsureConsumerGroupExists(streamName, groupName);
 
         var results = await ValkeyCommandTracing.Trace(
             "XREADGROUP",
             IConstants.Stream.StreamName,
             () =>
-                _db.StreamReadGroupAsync(
+                db.StreamReadGroupAsync(
                     key: streamName,
                     groupName: groupName,
                     consumerName: DefaultConsumerName,
@@ -69,6 +67,7 @@ internal class ValkeyConsumer : IValkeyConsumer
     )
     {
         var groupName = GetGroupName(consumerManifest);
+        var db = await _valkeyConnection.GetDatabaseAsync();
         List<StreamEntry> streamEntries = [];
         ValkeyValue position = StreamPosition.Beginning;
         while (true)
@@ -77,7 +76,7 @@ internal class ValkeyConsumer : IValkeyConsumer
                 "XREADGROUP",
                 IConstants.Stream.StreamName,
                 () =>
-                    _db.StreamReadGroupAsync(
+                    db.StreamReadGroupAsync(
                         key: IConstants.Stream.StreamName,
                         groupName: groupName,
                         consumerName: DefaultConsumerName,
@@ -99,24 +98,26 @@ internal class ValkeyConsumer : IValkeyConsumer
     {
         const string streamName = IConstants.Stream.StreamName;
         var groupName = GetGroupName(consumerManifest);
+        var db = await _valkeyConnection.GetDatabaseAsync();
         // Not traced: this runs on every metrics collection without a parent trace.
-        if (!await _db.KeyExistsAsync(streamName))
+        if (!await db.KeyExistsAsync(streamName))
         {
             return 0;
         }
 
-        var groups = await _db.StreamGroupInfoAsync(streamName);
+        var groups = await db.StreamGroupInfoAsync(streamName);
         return groups.FirstOrDefault(g => g.Name == groupName).PendingMessageCount;
     }
 
-    public Task<long> AcknowledgeMessageAsync(
+    public async Task<long> AcknowledgeMessageAsync(
         ConsumerManifest consumerManifest,
         MessageId messageId
     )
     {
         var groupName = GetGroupName(consumerManifest);
-        return ValkeyCommandTracing.Trace("XACK", IConstants.Stream.StreamName, () =>
-            _db.StreamAcknowledgeAsync(IConstants.Stream.StreamName, groupName, messageId)
+        var db = await _valkeyConnection.GetDatabaseAsync();
+        return await ValkeyCommandTracing.Trace("XACK", IConstants.Stream.StreamName, () =>
+            db.StreamAcknowledgeAsync(IConstants.Stream.StreamName, groupName, messageId)
         );
     }
 
@@ -127,9 +128,10 @@ internal class ValkeyConsumer : IValkeyConsumer
     {
         var groupName = GetGroupName(consumerManifest);
         var messageIdsToAcknowledge = messageIds.Select(id => (ValkeyValue)id).ToArray();
+        var db = await _valkeyConnection.GetDatabaseAsync();
 
         var ackCount = await ValkeyCommandTracing.Trace("XACK", IConstants.Stream.StreamName, () =>
-            _db.StreamAcknowledgeAsync(
+            db.StreamAcknowledgeAsync(
                 IConstants.Stream.StreamName,
                 groupName,
                 messageIdsToAcknowledge

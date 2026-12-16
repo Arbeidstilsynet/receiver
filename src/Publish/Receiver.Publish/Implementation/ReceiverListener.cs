@@ -10,7 +10,10 @@ using Valkey.Glide;
 
 namespace Arbeidstilsynet.Receiver.Implementation;
 
-internal class ReceiverListener(IServiceScopeFactory serviceScopeFactory) : BackgroundService
+internal class ReceiverListener(
+    IServiceScopeFactory serviceScopeFactory,
+    ValkeyConnection valkeyConnection
+) : BackgroundService
 {
     internal TimeSpan InitialConnectRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
     internal TimeSpan MaxConnectRetryDelay { get; init; } = TimeSpan.FromSeconds(30);
@@ -248,10 +251,7 @@ internal class ReceiverListener(IServiceScopeFactory serviceScopeFactory) : Back
             attempt++;
             try
             {
-                // The IConnectionMultiplexer singleton factory connects on resolve; a failed
-                // factory is not cached, so the next attempt retries the connection.
-                var connectionMultiplexer =
-                    serviceProvider.GetRequiredService<IConnectionMultiplexer>();
+                var connectionMultiplexer = await valkeyConnection.GetAsync(stoppingToken);
                 var valkey = serviceProvider.GetRequiredService<IValkeyConsumer>();
                 var channel = await CreateSubscriptionWriter(connectionMultiplexer, logger);
                 if (attempt > 1)

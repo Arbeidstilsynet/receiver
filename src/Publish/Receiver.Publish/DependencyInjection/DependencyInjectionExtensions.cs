@@ -87,11 +87,7 @@ public static class DependencyInjectionExtensions
     )
     {
         ValkeyTracing.Initialize(valkeyConfiguration);
-        // Connect lazily: GLIDE throws if valkey is unreachable. A failed singleton factory is
-        // not cached, so ReceiverListener retries the connection by resolving it again.
-        services.AddSingleton<IConnectionMultiplexer>(_ =>
-            ConnectionMultiplexer.Connect(valkeyConfiguration.ConnectionString)
-        );
+        services.AddSingleton(_ => new ValkeyConnection(valkeyConfiguration.ConnectionString));
         services.AddSingleton<ApiMeters>();
         services.AddOpenTelemetry().WithMetrics(options => options.AddMeter(ApiMeters.MeterName));
         services.AddScoped<IValkeyConsumer, ValkeyConsumer>();
@@ -100,10 +96,13 @@ public static class DependencyInjectionExtensions
         services.AddScoped<IMeldingerRedriver, MeldingerRedriver>();
 
         services
-            .AddHttpClient(MeldingerReceiverApiClientKey, client =>
-            {
-                client.BaseAddress = new Uri(meldingerReceiverApiConfiguration.BaseUrl);
-            })
+            .AddHttpClient(
+                MeldingerReceiverApiClientKey,
+                client =>
+                {
+                    client.BaseAddress = new Uri(meldingerReceiverApiConfiguration.BaseUrl);
+                }
+            )
             .AddStandardResilienceHandler();
 
         return services;
@@ -136,10 +135,13 @@ public static class DependencyInjectionExtensions
     {
         var group = endpoints.MapGroup(pattern).WithTags("Redrive Actions");
 
-        group.MapGet("/get-pending-messages", ([FromServices] IMeldingerRedriver redriver) =>
-        {
-            return redriver.GetPendingMessages();
-        });
+        group.MapGet(
+            "/get-pending-messages",
+            ([FromServices] IMeldingerRedriver redriver) =>
+            {
+                return redriver.GetPendingMessages();
+            }
+        );
         group.MapPost(
             "/acknowledge-pending-messages",
             async ([FromServices] IMeldingerRedriver redriver, [FromQuery] string[]? messageIds) =>

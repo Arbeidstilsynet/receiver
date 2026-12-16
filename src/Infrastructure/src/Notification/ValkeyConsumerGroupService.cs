@@ -14,17 +14,17 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
 
     private const int PageSize = 1000;
 
-    private readonly IDatabase _db;
+    private readonly ValkeyConnection _valkeyConnection;
     private readonly ILogger<ValkeyConsumerGroupService> _logger;
     private readonly string _streamName;
 
     public ValkeyConsumerGroupService(
-        IConnectionMultiplexer connectionMultiplexer,
+        ValkeyConnection valkeyConnection,
         IOptions<InfrastructureConfiguration> options,
         ILogger<ValkeyConsumerGroupService> logger
     )
     {
-        _db = connectionMultiplexer.GetDatabase();
+        _valkeyConnection = valkeyConnection;
         _logger = logger;
         _streamName = options.Value.ValkeyConfiguration.StreamName
             ?? throw new InvalidOperationException("Valkey stream name is not configured.");
@@ -33,11 +33,13 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
     public async Task<ConsumerGroupInfo?> GetGroupInfo(
         string consumerName,
         CancellationToken cancellationToken = default
-    )
+    ) => await GetGroupInfo(await GetDatabase(cancellationToken), consumerName);
+
+    private async Task<ConsumerGroupInfo?> GetGroupInfo(IDatabase db, string consumerName)
     {
         if (
             !await ValkeyCommandTracing.Trace("EXISTS", _streamName, () =>
-                _db.KeyExistsAsync(_streamName)
+                db.KeyExistsAsync(_streamName)
             )
         )
         {
@@ -46,7 +48,7 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
 
         var group = (
             await ValkeyCommandTracing.Trace("XINFO GROUPS", _streamName, () =>
-                _db.StreamGroupInfoAsync(_streamName)
+                db.StreamGroupInfoAsync(_streamName)
             )
         )
             .Where(g => g.Name == consumerName)
@@ -69,7 +71,8 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         CancellationToken cancellationToken = default
     )
     {
-        if (await GetGroupInfo(targetConsumerName, cancellationToken) != null)
+        var db = await GetDatabase(cancellationToken);
+        if (await GetGroupInfo(db, targetConsumerName) != null)
         {
             throw new InvalidOperationException(
                 $"Consumer group {targetConsumerName} already exists on stream {_streamName}."
@@ -80,6 +83,7 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         try
         {
             var pendingMessageCount = await CopyGroupState(
+                db,
                 sourceConsumerName,
                 targetConsumerName,
                 () => created = true,
@@ -93,7 +97,7 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             {
                 // Don't leave a partial copy behind; it would block retrying the rename.
                 await ValkeyCommandTracing.Trace("XGROUP DESTROY", _streamName, () =>
-                    _db.StreamDeleteConsumerGroupAsync(_streamName, targetConsumerName)
+                    db.StreamDeleteConsumerGroupAsync(_streamName, targetConsumerName)
                 );
             }
             throw;
@@ -101,18 +105,19 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
     }
 
     private async Task<int> CopyGroupState(
+        IDatabase db,
         string sourceConsumerName,
         string targetConsumerName,
         Action onCreated,
         CancellationToken cancellationToken
     )
     {
-        var source = await GetGroupInfo(sourceConsumerName, cancellationToken);
+        var source = await GetGroupInfo(db, sourceConsumerName);
         if (source?.LastDeliveredId is not { } lastDeliveredId)
         {
             // Nothing to carry over; start at the end so the stream history is not replayed.
             await ValkeyCommandTracing.Trace("XGROUP CREATE", _streamName, () =>
-                _db.StreamCreateConsumerGroupAsync(
+                db.StreamCreateConsumerGroupAsync(
                     _streamName,
                     targetConsumerName,
                     StreamPosition.NewMessages,
@@ -123,11 +128,11 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             return 0;
         }
 
-        var pendingIds = await GetPendingIds(sourceConsumerName);
+        var pendingIds = await GetPendingIds(db, sourceConsumerName);
         if (pendingIds.Count == 0)
         {
             await ValkeyCommandTracing.Trace("XGROUP CREATE", _streamName, () =>
-                _db.StreamCreateConsumerGroupAsync(_streamName, targetConsumerName, lastDeliveredId)
+                db.StreamCreateConsumerGroupAsync(_streamName, targetConsumerName, lastDeliveredId)
             );
             onCreated();
             return 0;
@@ -137,7 +142,7 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         // last delivered id to the target group, and acknowledge what the source already acknowledged.
         var oldestPending = pendingIds.Min(ParseId);
         await ValkeyCommandTracing.Trace("XGROUP CREATE", _streamName, () =>
-            _db.StreamCreateConsumerGroupAsync(
+            db.StreamCreateConsumerGroupAsync(
                 _streamName,
                 targetConsumerName,
                 FormatId(PreviousId(oldestPending))
@@ -145,12 +150,12 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         );
         onCreated();
 
-        var toDeliver = await CountEntries(FormatId(oldestPending), lastDeliveredId);
+        var toDeliver = await CountEntries(db, FormatId(oldestPending), lastDeliveredId);
         while (toDeliver > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var entries = await ValkeyCommandTracing.Trace("XREADGROUP", _streamName, () =>
-                _db.StreamReadGroupAsync(
+                db.StreamReadGroupAsync(
                     _streamName,
                     targetConsumerName,
                     StreamConsumerName,
@@ -169,18 +174,14 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             if (alreadyAcknowledged.Length > 0)
             {
                 await ValkeyCommandTracing.Trace("XACK", _streamName, () =>
-                    _db.StreamAcknowledgeAsync(_streamName, targetConsumerName, alreadyAcknowledged)
+                    db.StreamAcknowledgeAsync(_streamName, targetConsumerName, alreadyAcknowledged)
                 );
             }
             toDeliver -= entries.Length;
         }
 
         await ValkeyCommandTracing.Trace("XGROUP SETID", _streamName, () =>
-            _db.StreamConsumerGroupSetPositionAsync(
-                _streamName,
-                targetConsumerName,
-                lastDeliveredId
-            )
+            db.StreamConsumerGroupSetPositionAsync(_streamName, targetConsumerName, lastDeliveredId)
         );
         return pendingIds.Count;
     }
@@ -190,12 +191,13 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         CancellationToken cancellationToken = default
     )
     {
-        if (await GetGroupInfo(consumerName, cancellationToken) == null)
+        var db = await GetDatabase(cancellationToken);
+        if (await GetGroupInfo(db, consumerName) == null)
         {
             return;
         }
         await ValkeyCommandTracing.Trace("XGROUP DESTROY", _streamName, () =>
-            _db.StreamDeleteConsumerGroupAsync(_streamName, consumerName)
+            db.StreamDeleteConsumerGroupAsync(_streamName, consumerName)
         );
         _logger.LogInformation(
             "Deleted consumer group {ConsumerGroup} from stream {StreamName}",
@@ -204,14 +206,14 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         );
     }
 
-    private async Task<HashSet<string>> GetPendingIds(string consumerName)
+    private async Task<HashSet<string>> GetPendingIds(IDatabase db, string consumerName)
     {
         var ids = new HashSet<string>();
         ValkeyValue minId = "-";
         while (true)
         {
             var page = await ValkeyCommandTracing.Trace("XPENDING", _streamName, () =>
-                _db.StreamPendingMessagesAsync(
+                db.StreamPendingMessagesAsync(
                     _streamName,
                     consumerName,
                     PageSize,
@@ -231,14 +233,14 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         }
     }
 
-    private async Task<int> CountEntries(string fromId, string toId)
+    private async Task<int> CountEntries(IDatabase db, string fromId, string toId)
     {
         var count = 0;
         ValkeyValue minId = fromId;
         while (true)
         {
             var page = await ValkeyCommandTracing.Trace("XRANGE", _streamName, () =>
-                _db.StreamRangeAsync(_streamName, minId, toId, PageSize)
+                db.StreamRangeAsync(_streamName, minId, toId, PageSize)
             );
             count += page.Length;
             if (page.Length < PageSize)
@@ -248,6 +250,9 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             minId = FormatId(NextId(ParseId(page[^1].Id.ToString())));
         }
     }
+
+    private Task<IDatabase> GetDatabase(CancellationToken cancellationToken) =>
+        _valkeyConnection.GetDatabaseAsync(cancellationToken);
 
     private void LogCopied(string source, string target, int pendingMessageCount)
     {

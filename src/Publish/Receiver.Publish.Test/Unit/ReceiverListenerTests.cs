@@ -124,7 +124,10 @@ public class ReceiverListenerTests
     }
 
     private static ReceiverListener CreateListener(ServiceProvider provider) =>
-        new(provider.GetRequiredService<IServiceScopeFactory>())
+        new(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            provider.GetRequiredService<ValkeyConnection>()
+        )
         {
             InitialConnectRetryDelay = TimeSpan.FromMilliseconds(10),
             MaxConnectRetryDelay = TimeSpan.FromMilliseconds(20),
@@ -151,7 +154,7 @@ public class ReceiverListenerTests
         services.AddLogging();
         services.AddMetrics();
         services.AddSingleton<ApiMeters>();
-        services.AddSingleton(_ => connect());
+        services.AddSingleton(_ => new ValkeyConnection(() => Task.FromResult(connect())));
         services.AddScoped(_ => valkey);
         services.AddScoped(_ => consumer);
         services.AddScoped(_ => Substitute.For<IMeldingerClient>());

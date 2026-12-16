@@ -12,7 +12,6 @@ using MapsterMapper;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Valkey.Glide;
 
 // ReSharper disable once CheckNamespace
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
@@ -125,13 +124,10 @@ public static class DependencyInjection
             var valkeyConnectionString = infrastructureConfiguration
                 .ValkeyConfiguration
                 .ConnectionString;
-            // Connect lazily: GLIDE throws if valkey is unreachable, and a failed singleton
-            // factory is retried on the next resolve, so the app can start without valkey.
-            services.AddSingleton<IConnectionMultiplexer>(_ =>
-                ConnectionMultiplexer.Connect(valkeyConnectionString)
-            );
+            services.AddSingleton(_ => new ValkeyConnection(valkeyConnectionString));
             services.AddScoped<IMeldingNotificationService, MeldingNotificationService>();
             services.AddSingleton<IConsumerGroupService, ValkeyConsumerGroupService>();
+            services.AddHealthChecks().AddCheck<ValkeyHealthCheck>("ValkeyCheck");
         }
         else
         {
@@ -169,8 +165,7 @@ public static class DependencyInjection
     {
         return healthCheckBuilder
             .AddDbContextCheck<ReceiverDbContext>("DbContextCheck")
-            .AddCheck<CloudStorageHealthCheck>("CloudStorageCheck")
-            .AddCheck<ValkeyHealthCheck>("ValkeyCheck");
+            .AddCheck<CloudStorageHealthCheck>("CloudStorageCheck");
     }
 
     internal static IServiceCollection AddMapper(this IServiceCollection services)

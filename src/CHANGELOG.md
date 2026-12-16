@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- refactor(nuget): the Valkey connection is now owned by an internal `ValkeyConnection` that connects asynchronously on first use and retries after a failed attempt. `IConnectionMultiplexer` is still registered and resolves the same shared connection.
+
 ## 2.0.0
 
 ### Changed
