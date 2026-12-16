@@ -68,16 +68,21 @@ internal class SubscriptionService(
 
         var existingManifest = await subscriptionsRepository.GetPersistedSubscription(consumerName);
         var groupInfo = await consumerGroupService.GetGroupInfo(consumerName, cancellationToken);
+        var deadLetterCount = await consumerGroupService.GetDeadLetterCount(
+            consumerName,
+            cancellationToken
+        );
+        var pendingMessageCount = groupInfo?.PendingMessageCount ?? 0;
 
-        if (existingManifest == null && groupInfo == null)
+        if (existingManifest == null && groupInfo == null && deadLetterCount == 0)
         {
             throw new ConsumerNotFoundException(consumerName);
         }
 
-        if (groupInfo is { PendingMessageCount: > 0 } && !force)
+        if ((pendingMessageCount > 0 || deadLetterCount > 0) && !force)
         {
             throw new ConsumerConflictException(
-                $"Consumer '{consumerName}' has {groupInfo.PendingMessageCount} unacknowledged message(s). Use force=true to delete anyway."
+                $"Consumer '{consumerName}' has {pendingMessageCount} unacknowledged and {deadLetterCount} dead-lettered message(s). Use force=true to delete anyway."
             );
         }
 
@@ -112,10 +117,11 @@ internal class SubscriptionService(
         await consumerGroupService.DeleteGroup(consumerName, cancellationToken);
 
         logger.LogInformation(
-            "Deleted consumer {ConsumerName} (force: {Force}, pending messages: {PendingMessageCount})",
+            "Deleted consumer {ConsumerName} (force: {Force}, pending messages: {PendingMessageCount}, dead-lettered messages: {DeadLetterCount})",
             consumerName,
             force,
-            groupInfo?.PendingMessageCount ?? 0
+            pendingMessageCount,
+            deadLetterCount
         );
     }
 
@@ -141,6 +147,7 @@ internal class SubscriptionService(
         if (
             await subscriptionsRepository.GetPersistedSubscription(newConsumerName) != null
             || await consumerGroupService.GetGroupInfo(newConsumerName, cancellationToken) != null
+            || await consumerGroupService.GetDeadLetterCount(newConsumerName, cancellationToken) > 0
         )
         {
             throw new ConsumerConflictException(
@@ -149,8 +156,15 @@ internal class SubscriptionService(
         }
 
         await consumerGroupService.CopyGroup(consumerName, newConsumerName, cancellationToken);
+        var deadLettersMoved = false;
         try
         {
+            await consumerGroupService.MoveDeadLetters(
+                consumerName,
+                newConsumerName,
+                cancellationToken
+            );
+            deadLettersMoved = true;
             await subscriptionsRepository.RenameSubscription(
                 consumerName,
                 newConsumerName,
@@ -159,6 +173,15 @@ internal class SubscriptionService(
         }
         catch
         {
+            // Move the dead letters back first; deleting the copied group also deletes its dead letters.
+            if (deadLettersMoved)
+            {
+                await consumerGroupService.MoveDeadLetters(
+                    newConsumerName,
+                    consumerName,
+                    CancellationToken.None
+                );
+            }
             await consumerGroupService.DeleteGroup(newConsumerName, CancellationToken.None);
             throw;
         }

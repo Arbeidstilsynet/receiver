@@ -10,7 +10,9 @@ internal class ValkeyConsumer : IValkeyConsumer
 {
     private readonly ILogger<ValkeyConsumer> _logger;
     private const string DefaultConsumerName = "consumer_1";
-    private const int PendingPageSize = 10;
+    private const string StreamName = IConstants.Stream.StreamName;
+    private const int ReclaimPageSize = 10;
+    private const int PageSize = 1000;
     private readonly ValkeyConnection _valkeyConnection;
 
     public ValkeyConsumer(ValkeyConnection valkeyConnection, ILogger<ValkeyConsumer> logger)
@@ -23,90 +25,194 @@ internal class ValkeyConsumer : IValkeyConsumer
         ConsumerManifest consumerManifest
     )
     {
-        const string streamName = IConstants.Stream.StreamName;
         var groupName = GetGroupName(consumerManifest);
         var db = await _valkeyConnection.GetDatabaseAsync();
 
-        await db.EnsureConsumerGroupExists(streamName, groupName);
+        await db.EnsureConsumerGroupExists(StreamName, groupName);
 
-        var results = await ValkeyCommandTracing.Trace(
-            "XREADGROUP",
-            IConstants.Stream.StreamName,
-            () =>
-                db.StreamReadGroupAsync(
-                    key: streamName,
-                    groupName: groupName,
-                    consumerName: DefaultConsumerName,
-                    position: StreamPosition.UndeliveredMessages,
-                    count: 10
-                )
+        var results = await ValkeyCommandTracing.Trace("XREADGROUP", StreamName, () =>
+            db.StreamReadGroupAsync(
+                key: StreamName,
+                groupName: groupName,
+                consumerName: DefaultConsumerName,
+                position: StreamPosition.UndeliveredMessages,
+                count: 10
+            )
         );
 
-        var (matchedEntries, excludedEntries) = results.GetMeldinger(
+        return await FilterAndAcknowledgeUnusable(db, consumerManifest, results);
+    }
+
+    public async Task<ReclaimedMessages> ReclaimPendingMessagesAsync(
+        ConsumerManifest consumerManifest,
+        TimeSpan minIdle,
+        MessageId startId
+    )
+    {
+        var groupName = GetGroupName(consumerManifest);
+        var db = await _valkeyConnection.GetDatabaseAsync();
+
+        var result = await ValkeyCommandTracing.Trace("XAUTOCLAIM", StreamName, () =>
+            db.StreamAutoClaimAsync(
+                StreamName,
+                groupName,
+                DefaultConsumerName,
+                (long)minIdle.TotalMilliseconds,
+                startId,
+                ReclaimPageSize
+            )
+        );
+
+        if (result.DeletedIds is { Length: > 0 } deletedIds)
+        {
+            _logger.LogWarning(
+                "Dropped {Count} pending messages for consumer {ConsumerName}, since they no longer exist in the stream: [{MessageIds}]",
+                deletedIds.Length,
+                groupName,
+                string.Join(", ", deletedIds)
+            );
+        }
+
+        var messages = await FilterAndAcknowledgeUnusable(
+            db,
             consumerManifest,
-            out var errors,
-            _logger
+            result.ClaimedEntries ?? []
         );
+        var deliveryCounts =
+            messages.Count > 0
+                ? await GetDeliveryCounts(db, groupName, messages.Keys)
+                : new Dictionary<MessageId, long>();
 
-        if (errors.Count != 0)
+        return new()
         {
-            _logger.LogError("Invalid messages consumed: [{errors}]", string.Join(", ", errors));
+            Messages = messages,
+            DeliveryCounts = deliveryCounts,
+            NextStartId = result.NextStartId.IsNull
+                ? StreamIds.Start
+                : result.NextStartId.ToString(),
+        };
+    }
+
+    public async Task DeadLetterAsync(
+        ConsumerManifest consumerManifest,
+        IReadOnlyCollection<DeadLetter> deadLetters
+    )
+    {
+        var groupName = GetGroupName(consumerManifest);
+        var db = await _valkeyConnection.GetDatabaseAsync();
+        await DeadLetter(db, groupName, deadLetters);
+    }
+
+    public async Task<int> MigratePendingToDeadLetterAsync(
+        ConsumerManifest consumerManifest,
+        TimeSpan minIdle
+    )
+    {
+        var groupName = GetGroupName(consumerManifest);
+        var db = await _valkeyConnection.GetDatabaseAsync();
+        await db.EnsureConsumerGroupExists(StreamName, groupName);
+
+        var marker = IConstants.Stream.DeadLetterMigratedKey(groupName);
+        var isFirstMigration = await ValkeyCommandTracing.Trace("SET", marker, () =>
+            db.StringSetAsync(marker, DateTime.UtcNow.ToString("O"), null, When.NotExists)
+        );
+        if (!isFirstMigration)
+        {
+            return 0;
         }
 
-        foreach (var messageId in excludedEntries)
+        var moved = 0;
+        ValkeyValue minId = "-";
+        while (true)
         {
-            // This is also acknowledging errors, to not handle them repeatedly
-            await AcknowledgeMessageAsync(consumerManifest, messageId);
+            var page = await ValkeyCommandTracing.Trace("XPENDING", StreamName, () =>
+                db.StreamPendingMessagesAsync(
+                    StreamName,
+                    groupName,
+                    PageSize,
+                    ValkeyValue.Null,
+                    minId
+                )
+            );
+            // Recently delivered entries may still be in progress; they are left to the retry flow.
+            var idle = page.Where(p => p.IdleTimeInMilliseconds >= minIdle.TotalMilliseconds)
+                .ToList();
+            if (idle.Count > 0)
+            {
+                moved += await MigrateToDeadLetter(db, consumerManifest, idle, minIdle);
+            }
+            if (page.Length < PageSize)
+            {
+                break;
+            }
+            minId = StreamIds.Next(page[^1].MessageId.ToString());
         }
 
-        return matchedEntries;
+        _logger.LogInformation(
+            "Moved {Count} pending messages to the dead-letter stream of consumer {ConsumerName}",
+            moved,
+            groupName
+        );
+        return moved;
     }
 
     public async Task<Dictionary<MessageId, Melding>> GetPendingMessagesAsync(
         ConsumerManifest consumerManifest
     )
     {
-        var groupName = GetGroupName(consumerManifest);
+        var deadLetterStream = IConstants.Stream.DeadLetterStreamName(
+            GetGroupName(consumerManifest)
+        );
         var db = await _valkeyConnection.GetDatabaseAsync();
-        List<StreamEntry> streamEntries = [];
-        ValkeyValue position = StreamPosition.Beginning;
+        var deadLetters = new Dictionary<MessageId, Melding>();
+        ValkeyValue minId = "-";
         while (true)
         {
-            var page = await ValkeyCommandTracing.Trace(
-                "XREADGROUP",
-                IConstants.Stream.StreamName,
-                () =>
-                    db.StreamReadGroupAsync(
-                        key: IConstants.Stream.StreamName,
-                        groupName: groupName,
-                        consumerName: DefaultConsumerName,
-                        position: position,
-                        count: PendingPageSize
-                    )
+            var page = await ValkeyCommandTracing.Trace("XRANGE", deadLetterStream, () =>
+                db.StreamRangeAsync(deadLetterStream, minId, null, PageSize)
             );
-            streamEntries.AddRange(page);
-            if (page.Length < PendingPageSize)
+            foreach (var entry in page)
             {
-                break;
+                if (entry.GetMelding(_logger) is { } melding)
+                {
+                    deadLetters[entry.Id.ToString()] = melding;
+                }
             }
-            position = page[^1].Id;
+            if (page.Length < PageSize)
+            {
+                return deadLetters;
+            }
+            minId = StreamIds.Next(page[^1].Id.ToString());
         }
-        return streamEntries.GetMeldinger(consumerManifest, out _, _logger).MatchedEntries;
     }
 
     public async Task<long> GetPendingMessageCountAsync(ConsumerManifest consumerManifest)
     {
-        const string streamName = IConstants.Stream.StreamName;
-        var groupName = GetGroupName(consumerManifest);
+        var deadLetterStream = IConstants.Stream.DeadLetterStreamName(
+            GetGroupName(consumerManifest)
+        );
         var db = await _valkeyConnection.GetDatabaseAsync();
         // Not traced: this runs on every metrics collection without a parent trace.
-        if (!await db.KeyExistsAsync(streamName))
+        return await db.StreamLengthAsync(deadLetterStream);
+    }
+
+    public async Task<long> DeleteDeadLettersAsync(
+        ConsumerManifest consumerManifest,
+        IEnumerable<MessageId> messageIds
+    )
+    {
+        var deadLetterStream = IConstants.Stream.DeadLetterStreamName(
+            GetGroupName(consumerManifest)
+        );
+        var ids = messageIds.Distinct().Select(id => (ValkeyValue)id).ToArray();
+        if (ids.Length == 0)
         {
             return 0;
         }
-
-        var groups = await db.StreamGroupInfoAsync(streamName);
-        return groups.FirstOrDefault(g => g.Name == groupName).PendingMessageCount;
+        var db = await _valkeyConnection.GetDatabaseAsync();
+        return await ValkeyCommandTracing.Trace("XDEL", deadLetterStream, () =>
+            db.StreamDeleteAsync(deadLetterStream, ids)
+        );
     }
 
     public async Task<long> AcknowledgeMessageAsync(
@@ -116,8 +222,8 @@ internal class ValkeyConsumer : IValkeyConsumer
     {
         var groupName = GetGroupName(consumerManifest);
         var db = await _valkeyConnection.GetDatabaseAsync();
-        return await ValkeyCommandTracing.Trace("XACK", IConstants.Stream.StreamName, () =>
-            db.StreamAcknowledgeAsync(IConstants.Stream.StreamName, groupName, messageId)
+        return await ValkeyCommandTracing.Trace("XACK", StreamName, () =>
+            db.StreamAcknowledgeAsync(StreamName, groupName, messageId)
         );
     }
 
@@ -127,18 +233,172 @@ internal class ValkeyConsumer : IValkeyConsumer
     )
     {
         var groupName = GetGroupName(consumerManifest);
-        var messageIdsToAcknowledge = messageIds.Select(id => (ValkeyValue)id).ToArray();
         var db = await _valkeyConnection.GetDatabaseAsync();
+        return await Acknowledge(db, groupName, messageIds);
+    }
 
-        var ackCount = await ValkeyCommandTracing.Trace("XACK", IConstants.Stream.StreamName, () =>
-            db.StreamAcknowledgeAsync(
-                IConstants.Stream.StreamName,
-                groupName,
-                messageIdsToAcknowledge
-            )
+    private static async Task<long> Acknowledge(
+        IDatabase db,
+        string groupName,
+        IEnumerable<MessageId> messageIds
+    )
+    {
+        var ids = messageIds.Select(id => (ValkeyValue)id).ToArray();
+        if (ids.Length == 0)
+        {
+            return 0;
+        }
+        return await ValkeyCommandTracing.Trace("XACK", StreamName, () =>
+            db.StreamAcknowledgeAsync(StreamName, groupName, ids)
+        );
+    }
+
+    /// <summary>
+    /// Acknowledges entries that do not match the manifest (they are not meant for this consumer)
+    /// and entries that cannot be parsed (they can never be consumed), and returns the rest.
+    /// </summary>
+    private async Task<Dictionary<MessageId, Melding>> FilterAndAcknowledgeUnusable(
+        IDatabase db,
+        ConsumerManifest consumerManifest,
+        IEnumerable<StreamEntry> entries
+    )
+    {
+        var (matchedEntries, excludedEntries) = entries.GetMeldinger(
+            consumerManifest,
+            out var errors,
+            _logger
         );
 
-        return ackCount;
+        if (errors.Count != 0)
+        {
+            _logger.LogError(
+                "Invalid messages consumed and acknowledged: [{Errors}]",
+                string.Join(", ", errors)
+            );
+        }
+
+        await Acknowledge(db, GetGroupName(consumerManifest), [.. excludedEntries, .. errors]);
+        return matchedEntries;
+    }
+
+    private async Task<int> MigrateToDeadLetter(
+        IDatabase db,
+        ConsumerManifest consumerManifest,
+        List<StreamPendingMessageInfo> pending,
+        TimeSpan minIdle
+    )
+    {
+        var groupName = GetGroupName(consumerManifest);
+        // Claiming with the same min idle time skips entries that were redelivered in the meantime.
+        // Entries that no longer exist in the stream are removed from the pending list by the server.
+        var claimed = await ValkeyCommandTracing.Trace("XCLAIM", StreamName, () =>
+            db.StreamClaimAsync(
+                StreamName,
+                groupName,
+                DefaultConsumerName,
+                (long)minIdle.TotalMilliseconds,
+                pending.Select(p => p.MessageId).ToArray()
+            )
+        );
+        var entries = claimed.Where(e => !e.IsNull).ToList();
+        var deliveryCounts = pending.ToDictionary(
+            p => p.MessageId.ToString(),
+            p => (long)p.DeliveryCount
+        );
+        var payloads = entries.ToDictionary(e => e.Id.ToString(), e => e.GetPayload());
+        var matched = await FilterAndAcknowledgeUnusable(db, consumerManifest, entries);
+
+        var deadLetters = matched
+            .Keys.Select(id => new DeadLetter
+            {
+                OriginalId = id,
+                Payload = payloads[id]!,
+                Attempts = deliveryCounts[id],
+                Reason = DeadLetterReason.Migrated,
+                Error =
+                    "Moved from the pending entries list when upgrading to the dead-letter queue.",
+            })
+            .ToList();
+        await DeadLetter(db, groupName, deadLetters);
+        return deadLetters.Count;
+    }
+
+    private static async Task DeadLetter(
+        IDatabase db,
+        string groupName,
+        IReadOnlyCollection<DeadLetter> deadLetters
+    )
+    {
+        if (deadLetters.Count == 0)
+        {
+            return;
+        }
+
+        var deadLetterStream = IConstants.Stream.DeadLetterStreamName(groupName);
+        var failedAt = DateTime.UtcNow.ToString("O");
+        var transaction = db.CreateTransaction();
+        var commands = deadLetters
+            .Select(d =>
+                (Task)transaction.StreamAddAsync(deadLetterStream, d.ToStreamEntry(failedAt))
+            )
+            .Append(
+                transaction.StreamAcknowledgeAsync(
+                    StreamName,
+                    groupName,
+                    deadLetters.Select(d => (ValkeyValue)d.OriginalId).ToArray()
+                )
+            )
+            .ToList();
+
+        var committed = await ValkeyCommandTracing.Trace("MULTI", deadLetterStream, () =>
+            transaction.ExecuteAsync()
+        );
+        if (!committed)
+        {
+            throw new InvalidOperationException(
+                $"Could not move {deadLetters.Count} messages to {deadLetterStream}."
+            );
+        }
+        await Task.WhenAll(commands);
+    }
+
+    private static async Task<Dictionary<MessageId, long>> GetDeliveryCounts(
+        IDatabase db,
+        string groupName,
+        IReadOnlyCollection<MessageId> messageIds
+    )
+    {
+        var wanted = messageIds.ToHashSet();
+        var sorted = messageIds.OrderBy(StreamIds.Parse).ToList();
+        var counts = new Dictionary<MessageId, long>();
+        ValkeyValue minId = sorted[0];
+        ValkeyValue maxId = sorted[^1];
+        while (true)
+        {
+            var page = await ValkeyCommandTracing.Trace("XPENDING", StreamName, () =>
+                db.StreamPendingMessagesAsync(
+                    StreamName,
+                    groupName,
+                    PageSize,
+                    ValkeyValue.Null,
+                    minId,
+                    maxId
+                )
+            );
+            foreach (var info in page)
+            {
+                var id = info.MessageId.ToString();
+                if (wanted.Contains(id))
+                {
+                    counts[id] = info.DeliveryCount;
+                }
+            }
+            if (page.Length < PageSize || counts.Count == wanted.Count)
+            {
+                return counts;
+            }
+            minId = StreamIds.Next(page[^1].MessageId.ToString());
+        }
     }
 
     private static string GetGroupName(ConsumerManifest consumerManifest)
@@ -233,19 +493,12 @@ file static class ValkeyConsumerExtensions
     /// <param name="entry">The Redis stream entry containing the message data.</param>
     /// <param name="logger">Optional logger used to report deserialization errors.</param>
     /// <returns>The deserialized <see cref="Melding"/> object, or null if deserialization fails.</returns>
-    private static Melding? GetMelding(
+    public static Melding? GetMelding(
         this StreamEntry entry,
         ILogger<ValkeyConsumer>? logger = null
     )
     {
-        var nameValueEntry = entry.Values.FirstOrDefault(v =>
-            v.Name == IConstants.Stream.MessageKey
-        );
-
-        if (
-            nameValueEntry == default
-            || nameValueEntry.Value.ToString() is not { Length: > 0 } meldingJson
-        )
+        if (entry.GetPayload() is not { } meldingJson)
         {
             return null;
         }
@@ -265,4 +518,29 @@ file static class ValkeyConsumerExtensions
             return null;
         }
     }
+
+    /// <summary>
+    /// Returns the serialized melding of a stream entry, or null if it has none.
+    /// </summary>
+    public static string? GetPayload(this StreamEntry entry)
+    {
+        var nameValueEntry = entry.Values?.FirstOrDefault(v =>
+            v.Name == IConstants.Stream.MessageKey
+        );
+        return nameValueEntry is { } value && value.Value.ToString() is { Length: > 0 } payload
+            ? payload
+            : null;
+    }
+
+    public static NameValueEntry[] ToStreamEntry(this DeadLetter deadLetter, string failedAt) =>
+        [
+            new(IConstants.Stream.MessageKey, deadLetter.Payload),
+            new(DeadLetterFields.OriginalId, deadLetter.OriginalId),
+            new(DeadLetterFields.Attempts, deadLetter.Attempts),
+            new(DeadLetterFields.Reason, deadLetter.Reason),
+            new(DeadLetterFields.FailedAt, failedAt),
+            new(DeadLetterFields.Error, deadLetter.Error ?? ""),
+            new(DeadLetterFields.TraceId, deadLetter.TraceId ?? ""),
+            new(DeadLetterFields.OriginalTraceId, deadLetter.OriginalTraceId ?? ""),
+        ];
 }

@@ -70,14 +70,16 @@ when a new melding arrives (`ConsumeMelding`).
 Before dispatching a notification (including redrive), the client refetches the melding from
 the receiver API so the consumer receives current metadata and document references rather
 than the stream snapshot. If the melding is missing or the fetch fails, the consumer is not
-called; the error is logged and the notification remains unacknowledged.
+called; the error is logged and it counts as a failed delivery attempt.
 
 | Member             | Purpose                                                                                                                   |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------- |
 | `ConsumerManifest` | Declares the consumer's unique name and which app registrations (`AppId` + `MessageSource`) it should receive meldinger for. |
 | `PollInterval`     | Backup poll interval in milliseconds. Delivery is push-based, so polling is only a safety net. `null` uses the default (1h). |
 | `MaxConcurrency`   | Maximum number of meldinger processed in parallel. `null` means sequential processing (1).                                |
-| `ConsumeMelding`   | Called for each new `Melding`. **Throw** to signal failure — the melding may be re-driven (redelivered) later.            |
+| `MaxDeliveryAttempts` | Optional. Delivery attempts before a failing melding is moved to the dead-letter queue. `null` uses the default (3).    |
+| `RetryMinIdleTime` | Optional. Milliseconds a failed melding waits before it is retried. `null` uses the default (120000 = 2 min).             |
+| `ConsumeMelding`   | Called for each new `Melding`. **Throw** to signal failure. The melding is retried and then dead-lettered (see below).    |
 
 ```csharp
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
@@ -123,7 +125,7 @@ public class MyMeldingerConsumer(
             );
         }
 
-        // Do your work. Throwing here lets the receiver re-drive the melding later.
+        // Do your work. Throwing here makes the receiver retry the melding later.
         await orderService.Process(form, newMelding.Id, newMelding.AttachmentIds);
 
         logger.LogInformation("Processed melding {MeldingId}", newMelding.Id);
@@ -172,35 +174,60 @@ values produce a warning containing the key and document ID, but not the metadat
 identical values do not produce a warning. This applies to webhook ingestion, recovery and
 manual instance processing.
 
-## ♻️ Delivery and redrive semantics
+## ♻️ Delivery, retry and dead-letter semantics
 
 - Delivery is **push-based** over a Valkey stream; the `PollInterval` job is only a backup.
 - `ConsumeMelding` should be **idempotent**: a melding with the same `Id` can be delivered more
   than once.
-- **Throw from `ConsumeMelding` to signal failure.** The melding is left unacknowledged and may
-  be re-driven later. Only return normally once the melding has been fully handled.
+- **Throw from `ConsumeMelding` to signal failure.** Only return normally once the melding has
+  been fully handled.
+- A failed melding is retried automatically once it has been idle for `RetryMinIdleTime`
+  (default 2 min), up to `MaxDeliveryAttempts` deliveries in total (default 3). The listener checks
+  for retries at least every `RetryMinIdleTime`.
+- After the last failed attempt the melding is moved to the consumer's own **dead-letter queue
+  (DLQ)**, the Valkey stream `{meldinger-receiver}:dlq:<ConsumerName>`. The move is atomic: the
+  melding is acknowledged on the main stream and added to the DLQ in a single transaction. A
+  melding whose consumer crashed during its last attempt is dead-lettered without another attempt.
+  The DLQ is never trimmed; it is emptied only by redriving or acknowledging its entries.
+- Each DLQ entry stores the melding snapshot together with `original-id` (main stream ID),
+  `attempts`, `reason` (`max-attempts` or `migrated`), `error`, `failed-at`, `trace-id` and
+  `original-trace-id`.
+- Stream entries that cannot be parsed as a `Melding` are acknowledged and logged as errors; they
+  are not dead-lettered.
+- **`ConsumeMelding` must finish within `RetryMinIdleTime`.** All replicas of a consumer share one
+  Valkey consumer, so a melding that is still being processed after `RetryMinIdleTime` can be
+  claimed and processed again by another replica.
+- **Upgrading from 1.x:** on its first start, each consumer moves its existing pending (unacknowledged)
+  entries that have been idle for `RetryMinIdleTime` into the DLQ with reason `migrated`, without
+  reprocessing them. This happens once per consumer (tracked by the Valkey key
+  `{meldinger-receiver}:dlq-migrated:<ConsumerName>`). Review and redrive them with the endpoints below.
+
+The `meldinger_consumer_pending_melding_count` gauge reports the DLQ length, so alert on it being
+above zero. The `meldinger_consumer_melding_retried_count` and
+`meldinger_consumer_melding_dead_lettered_count` (tag `reason`) counters track retries and dead-lettered meldinger.
 
 If you host redrive tooling, `MapCommonRedriveEndpoints(...)` exposes endpoints to inspect and
-re-drive pending messages.
+re-drive the dead-letter queue. The endpoint names still say "pending" for compatibility, but they
+operate on the DLQ.
 
 | Method | Default path | Behaviour |
 | --- | --- | --- |
-| `GET` | `/redrive-actions/get-pending-messages` | Returns pending meldinger keyed by Valkey stream message ID. |
-| `POST` | `/redrive-actions/redrive-pending-messages` | Reprocesses all pending messages, or only the IDs selected by the optional `messageIds` query parameter. Only successful messages are acknowledged. |
-| `POST` | `/redrive-actions/acknowledge-pending-messages` | Acknowledges all pending messages, or only the IDs selected by the optional `messageIds` query parameter, without reprocessing them. |
+| `GET` | `/redrive-actions/get-pending-messages` | Returns the dead-lettered meldinger keyed by DLQ entry ID. |
+| `POST` | `/redrive-actions/redrive-pending-messages` | Reprocesses all dead-lettered messages, or only the IDs selected by the optional `messageIds` query parameter. Successful messages are removed from the DLQ. |
+| `POST` | `/redrive-actions/acknowledge-pending-messages` | Removes all dead-lettered messages, or only the IDs selected by the optional `messageIds` query parameter, from the DLQ without reprocessing them. |
 
-For example, to retry two pending messages:
+For example, to retry two dead-lettered messages:
 
 ```http
 POST /redrive-actions/redrive-pending-messages?messageIds=1720000000000-0&messageIds=1720000000001-0
 ```
 
-These IDs are the **Valkey stream message IDs** returned as keys by `get-pending-messages`,
-not melding IDs. Unknown or already acknowledged IDs are ignored and do not contribute to
-the result counts. Failed messages are reported in `RedriveExceptions` and remain pending.
+These IDs are the **DLQ entry IDs** (Valkey stream message IDs of the DLQ stream) returned as keys by
+`get-pending-messages`, not melding IDs or main stream IDs. Unknown or already removed IDs are ignored and
+do not contribute to the result counts. Failed messages are reported in `RedriveExceptions` and remain in the DLQ unchanged.
 Omitting the query filter (or supplying an empty array) preserves the endpoint's redrive-all
 behaviour. The query parameter is also exposed in the consumer host's generated OpenAPI.
 
 For programmatic use, inject `IMeldingerRedriver` and call
-`RedrivePendingMessages(IReadOnlyCollection<string> messageIds)` with the stream message IDs. Unlike the HTTP endpoint, an **empty collection redrives
+`RedrivePendingMessages(IReadOnlyCollection<string> messageIds)` with the DLQ entry IDs. Unlike the HTTP endpoint, an **empty collection redrives
 nothing**; use the parameterless `RedrivePendingMessages()` to retry everything.

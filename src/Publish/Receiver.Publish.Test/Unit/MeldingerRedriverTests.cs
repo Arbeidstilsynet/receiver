@@ -31,7 +31,7 @@ public class MeldingerRedriverTests : IDisposable
         _consumer.ConsumerManifest.Returns(_manifest);
         _valkey.GetPendingMessagesAsync(_manifest).Returns(_ => new(_pending));
         _valkey
-            .AcknowledgeMessagesAsync(_manifest, Arg.Any<IEnumerable<string>>())
+            .DeleteDeadLettersAsync(_manifest, Arg.Any<IEnumerable<string>>())
             .Returns(call =>
             {
                 var ids = call.ArgAt<IEnumerable<string>>(1).ToList();
@@ -69,7 +69,7 @@ public class MeldingerRedriverTests : IDisposable
         await _consumer.DidNotReceive().ConsumeMelding(alreadyAcknowledged);
         await _valkey
             .Received(1)
-            .AcknowledgeMessagesAsync(
+            .DeleteDeadLettersAsync(
                 _manifest,
                 Arg.Is<IEnumerable<string>>(ids => ids.SequenceEqual(new string[] { "1-0" }))
             );
@@ -179,7 +179,7 @@ public class MeldingerRedriverTests : IDisposable
         await _client.DidNotReceive().GetMelding(Arg.Any<Guid>());
         await _valkey
             .DidNotReceive()
-            .AcknowledgeMessagesAsync(Arg.Any<ConsumerManifest>(), Arg.Any<IEnumerable<string>>());
+            .DeleteDeadLettersAsync(Arg.Any<ConsumerManifest>(), Arg.Any<IEnumerable<string>>());
     }
 
     public void Dispose() => _services.Dispose();

@@ -150,6 +150,21 @@ public class ReceiverListenerTests
             }
         );
 
+        valkey
+            .ReclaimPendingMessagesAsync(
+                Arg.Any<ConsumerManifest>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<string>()
+            )
+            .Returns(
+                new ReclaimedMessages
+                {
+                    Messages = [],
+                    DeliveryCounts = [],
+                    NextStartId = StreamIds.Start,
+                }
+            );
+
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddMetrics();

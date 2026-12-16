@@ -26,7 +26,7 @@ internal class MeldingerRedriver(
             return 0;
         }
 
-        return await valkeyConsumer.AcknowledgeMessagesAsync(
+        return await valkeyConsumer.DeleteDeadLettersAsync(
             meldingerConsumer.ConsumerManifest,
             messageIds
         );
@@ -62,7 +62,7 @@ internal class MeldingerRedriver(
             || messageIds is { Count: 0 }
         )
         {
-            logger.LogInformation("No pending messages to redrive.");
+            logger.LogInformation("No dead-lettered messages to redrive.");
             return new()
             {
                 SuccessfulCount = 0,
@@ -94,13 +94,13 @@ internal class MeldingerRedriver(
 
         if (successfulMessages.Count != 0)
         {
-            _ = await valkeyConsumer.AcknowledgeMessagesAsync(
+            _ = await valkeyConsumer.DeleteDeadLettersAsync(
                 meldingerConsumer.ConsumerManifest,
                 successfulMessages
             );
 
             logger.LogInformation(
-                "Redrove {Count} pending messages for consumer {ConsumerName}",
+                "Redrove {Count} dead-lettered messages for consumer {ConsumerName}",
                 successfulMessages.Count,
                 meldingerConsumer.ConsumerManifest.ConsumerName
             );

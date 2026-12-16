@@ -123,7 +123,8 @@ public static class DependencyInjectionExtensions
     }
 
     /// <summary>
-    /// Registers and exposes endpoints which can be used to redrive/check messages on the meldinger-stream.
+    /// Registers and exposes endpoints which can be used to inspect, redrive and discard messages in the
+    /// consumer's dead-letter queue.
     /// </summary>
     public static RouteHandlerBuilder MapCommonRedriveEndpoints(
         this IEndpointRouteBuilder endpoints,

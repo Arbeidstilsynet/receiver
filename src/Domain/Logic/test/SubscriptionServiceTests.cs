@@ -653,6 +653,52 @@ public class SubscriptionServiceTests
             .DeleteGroup("consumer", Arg.Any<CancellationToken>());
     }
 
+    [Fact]
+    public async Task DeleteSubscription_WhenDeadLettersAndNotForced_ThrowsConflictAndKeepsEverything()
+    {
+        // Arrange
+        _subscriptionRepository
+            .GetPersistedSubscription("consumer")
+            .Returns(TestData.CreateConsumerManifest("consumer"));
+        _consumerGroupService
+            .GetGroupInfo("consumer", Arg.Any<CancellationToken>())
+            .Returns(new ConsumerGroupInfo { Name = "consumer", PendingMessageCount = 0 });
+        _consumerGroupService
+            .GetDeadLetterCount("consumer", Arg.Any<CancellationToken>())
+            .Returns(2);
+
+        // Act & Assert
+        var exception = await Should.ThrowAsync<ConsumerConflictException>(() =>
+            _sut.DeleteSubscription("consumer", force: false)
+        );
+        exception.Message.ShouldContain("2 dead-lettered");
+        await _subscriptionRepository
+            .DidNotReceive()
+            .DeleteSubscription(Arg.Any<ConsumerManifest>());
+        await _consumerGroupService
+            .DidNotReceive()
+            .DeleteGroup(Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task DeleteSubscription_WhenOnlyDeadLettersExistAndForced_DeletesThem()
+    {
+        // Arrange
+        _consumerGroupService
+            .GetDeadLetterCount("orphan", Arg.Any<CancellationToken>())
+            .Returns(2);
+
+        // Act
+        await _sut.DeleteSubscription(
+            "orphan",
+            force: true,
+            cancellationToken: TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        await _consumerGroupService.Received(1).DeleteGroup("orphan", Arg.Any<CancellationToken>());
+    }
+
     #endregion
 
     #region RenameSubscription Tests
@@ -680,6 +726,7 @@ public class SubscriptionServiceTests
         Received.InOrder(() =>
         {
             _consumerGroupService.CopyGroup("old", "new", Arg.Any<CancellationToken>());
+            _consumerGroupService.MoveDeadLetters("old", "new", Arg.Any<CancellationToken>());
             _subscriptionRepository.RenameSubscription("old", "new", Arg.Any<CancellationToken>());
             _consumerGroupService.DeleteGroup("old", Arg.Any<CancellationToken>());
         });
@@ -751,10 +798,57 @@ public class SubscriptionServiceTests
         await Should.ThrowAsync<InvalidOperationException>(() =>
             _sut.RenameSubscription("old", "new")
         );
-        await _consumerGroupService.Received(1).DeleteGroup("new", Arg.Any<CancellationToken>());
+        Received.InOrder(() =>
+        {
+            _consumerGroupService.MoveDeadLetters("old", "new", Arg.Any<CancellationToken>());
+            _consumerGroupService.MoveDeadLetters("new", "old", Arg.Any<CancellationToken>());
+            _consumerGroupService.DeleteGroup("new", Arg.Any<CancellationToken>());
+        });
         await _consumerGroupService
             .DidNotReceive()
             .DeleteGroup("old", Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RenameSubscription_WhenMovingDeadLettersFails_RemovesCopiedGroupOnly()
+    {
+        // Arrange
+        _subscriptionRepository
+            .GetPersistedSubscription("old")
+            .Returns(TestData.CreateConsumerManifest("old"));
+        _consumerGroupService
+            .MoveDeadLetters("old", "new", Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new InvalidOperationException("valkey down")));
+
+        // Act & Assert
+        await Should.ThrowAsync<InvalidOperationException>(() =>
+            _sut.RenameSubscription("old", "new")
+        );
+        await _consumerGroupService
+            .DidNotReceive()
+            .MoveDeadLetters("new", "old", Arg.Any<CancellationToken>());
+        await _consumerGroupService.Received(1).DeleteGroup("new", Arg.Any<CancellationToken>());
+        await _subscriptionRepository
+            .DidNotReceive()
+            .RenameSubscription(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task RenameSubscription_WhenTargetHasDeadLetters_ThrowsConflict()
+    {
+        // Arrange
+        _subscriptionRepository
+            .GetPersistedSubscription("old")
+            .Returns(TestData.CreateConsumerManifest("old"));
+        _consumerGroupService.GetDeadLetterCount("new", Arg.Any<CancellationToken>()).Returns(1);
+
+        // Act & Assert
+        await Should.ThrowAsync<ConsumerConflictException>(() =>
+            _sut.RenameSubscription("old", "new")
+        );
+        await _consumerGroupService
+            .DidNotReceive()
+            .CopyGroup(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]

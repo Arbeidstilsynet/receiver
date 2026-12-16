@@ -19,6 +19,22 @@ public interface IConstants
         /// The name of the valkey stream meldinger are published to.
         /// </summary>
         public const string StreamName = "meldinger-receiver";
+
+        /// <summary>
+        /// Returns the name of the consumer's dead-letter stream. The hash tag keeps it in the same
+        /// cluster slot as <see cref="StreamName"/>, so both can be updated in one transaction.
+        /// </summary>
+        /// <param name="consumerName">The consumer (group) name.</param>
+        public static string DeadLetterStreamName(string consumerName) =>
+            $"{{{StreamName}}}:dlq:{consumerName}";
+
+        /// <summary>
+        /// Returns the key marking that the consumer's pending entries were migrated to its
+        /// dead-letter stream.
+        /// </summary>
+        /// <param name="consumerName">The consumer (group) name.</param>
+        public static string DeadLetterMigratedKey(string consumerName) =>
+            $"{{{StreamName}}}:dlq-migrated:{consumerName}";
     }
 
     /// <summary>

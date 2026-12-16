@@ -28,9 +28,23 @@ public interface IMeldingerConsumer
     public int? MaxConcurrency { get; }
 
     /// <summary>
+    /// Gets the number of delivery attempts after which a failing melding is moved to the consumer's
+    /// dead-letter queue. If null, the default is used (3).
+    /// </summary>
+    public int? MaxDeliveryAttempts => null;
+
+    /// <summary>
+    /// Gets how long (in milliseconds) a failed or unacknowledged melding stays pending before it is
+    /// retried. Must exceed the worst-case duration of <see cref="ConsumeMelding"/>, otherwise a
+    /// melding can be processed twice. If null, the default is used (120 000 = 2 minutes).
+    /// </summary>
+    public int? RetryMinIdleTime => null;
+
+    /// <summary>
     /// Called when a <see cref="Melding"/> are available for this consumer.
     /// Throws an exception when a message could not be consumed.
-    /// If an exception is thrown, the message may be re-driven later.
+    /// If an exception is thrown, the message is retried up to <see cref="MaxDeliveryAttempts"/> times
+    /// and then moved to the dead-letter queue, from where it can be re-driven.
     /// </summary>
     /// <param name="newMelding">A thus far unhandled <see cref="Melding"/>.</param>
     /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>

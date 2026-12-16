@@ -28,15 +28,15 @@ public class SubscriptionsController(
     }
 
     /// <summary>
-    /// Deletes a consumer registration and its read state (consumer group) on the notification stream.
+    /// Deletes a consumer registration, its read state (consumer group) on the notification stream and its dead-letter queue.
     /// Altinn subscriptions are only removed for apps no other consumer is registered for.
     /// </summary>
     /// <param name="consumerName">The consumer to delete.</param>
-    /// <param name="force">Delete even if the consumer has unacknowledged messages.</param>
+    /// <param name="force">Delete even if the consumer has unacknowledged or dead-lettered messages.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="204">The consumer was deleted.</response>
     /// <response code="404">No consumer with the given name exists.</response>
-    /// <response code="409">The consumer has unacknowledged messages.</response>
+    /// <response code="409">The consumer has unacknowledged or dead-lettered messages.</response>
     [HttpDelete("{consumerName}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
@@ -52,7 +52,7 @@ public class SubscriptionsController(
     }
 
     /// <summary>
-    /// Renames a consumer. Its read position and unacknowledged messages are moved to the new name,
+    /// Renames a consumer. Its read position, unacknowledged messages and dead-letter queue are moved to the new name,
     /// and the old registration and consumer group are removed. Stop the consumer application before
     /// renaming, and start it with the new name afterwards.
     /// </summary>
