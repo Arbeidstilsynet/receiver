@@ -12,13 +12,13 @@ namespace Arbeidstilsynet.Receiver.Implementation;
 
 internal class ReceiverListener(IServiceScopeFactory serviceScopeFactory) : BackgroundService
 {
+    internal TimeSpan InitialConnectRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
+    internal TimeSpan MaxConnectRetryDelay { get; init; } = TimeSpan.FromSeconds(30);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         using var scope = serviceScopeFactory.CreateScope();
-        var valkey = scope.ServiceProvider.GetRequiredService<IValkeyConsumer>();
         var consumer = scope.ServiceProvider.GetRequiredService<IMeldingerConsumer>();
-        var connectionMultiplexer =
-            scope.ServiceProvider.GetRequiredService<IConnectionMultiplexer>();
         var logger = scope.ServiceProvider.GetRequiredService<ILogger<ReceiverListener>>();
         var apiMeters = scope.ServiceProvider.GetRequiredService<ApiMeters>();
         var meldingerClient = scope.ServiceProvider.GetRequiredService<IMeldingerClient>();
@@ -42,14 +42,26 @@ internal class ReceiverListener(IServiceScopeFactory serviceScopeFactory) : Back
             );
         }
 
+        var connection = await ConnectToValkeyWithRetry(
+            scope.ServiceProvider,
+            logger,
+            stoppingToken
+        );
+        if (connection is null)
+        {
+            logger.LogInformation(
+                "ReceiverListener job is stopping before a valkey connection was established."
+            );
+            return;
+        }
+        var (valkey, channel) = connection.Value;
+
         var _ = apiMeters._meter.CreateObservableUpDownCounter(
             "meldinger_consumer_pending_melding_count",
             () => ObservePendingMessageCount(valkey, consumer.ConsumerManifest, logger),
             "meldinger",
             "Counts the number of pending meldinger"
         );
-
-        var channel = await CreateSubscriptionWriter(connectionMultiplexer, logger);
 
         // Start by getting up to date
         await ReadFromStreamAndTriggerConsumer(
@@ -216,7 +228,66 @@ internal class ReceiverListener(IServiceScopeFactory serviceScopeFactory) : Back
         }
     }
 
-    private async Task<Channel<ValkeyValue>> CreateSubscriptionWriter(
+    /// <summary>
+    /// Resolves the valkey-backed services and subscribes to the stream channel, retrying with
+    /// exponential backoff while valkey is unreachable. Returns null if cancelled first.
+    /// </summary>
+    private async Task<(
+        IValkeyConsumer Valkey,
+        Channel<ValkeyValue> Channel
+    )?> ConnectToValkeyWithRetry(
+        IServiceProvider serviceProvider,
+        ILogger<ReceiverListener> logger,
+        CancellationToken stoppingToken
+    )
+    {
+        var delay = InitialConnectRetryDelay;
+        var attempt = 0;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            attempt++;
+            try
+            {
+                // The IConnectionMultiplexer singleton factory connects on resolve; a failed
+                // factory is not cached, so the next attempt retries the connection.
+                var connectionMultiplexer =
+                    serviceProvider.GetRequiredService<IConnectionMultiplexer>();
+                var valkey = serviceProvider.GetRequiredService<IValkeyConsumer>();
+                var channel = await CreateSubscriptionWriter(connectionMultiplexer, logger);
+                if (attempt > 1)
+                {
+                    logger.LogInformation(
+                        "Connected to valkey after {AttemptCount} attempts.",
+                        attempt
+                    );
+                }
+                return (valkey, channel);
+            }
+            catch (Exception e) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(
+                    e,
+                    "Could not connect to valkey (attempt {AttemptCount}). Retrying in {RetryDelay}.",
+                    attempt,
+                    delay
+                );
+            }
+
+            try
+            {
+                await Task.Delay(delay, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                break;
+            }
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxConnectRetryDelay.Ticks));
+        }
+
+        return null;
+    }
+
+    private static async Task<Channel<ValkeyValue>> CreateSubscriptionWriter(
         IConnectionMultiplexer connectionMultiplexer,
         ILogger<ReceiverListener> logger
     )

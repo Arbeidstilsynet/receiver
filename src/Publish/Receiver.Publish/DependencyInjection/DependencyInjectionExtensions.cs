@@ -87,8 +87,8 @@ public static class DependencyInjectionExtensions
     )
     {
         ValkeyTracing.Initialize(valkeyConfiguration);
-        // Connect lazily: GLIDE throws if valkey is unreachable, and a failed singleton
-        // factory is retried on the next resolve.
+        // Connect lazily: GLIDE throws if valkey is unreachable. A failed singleton factory is
+        // not cached, so ReceiverListener retries the connection by resolving it again.
         services.AddSingleton<IConnectionMultiplexer>(_ =>
             ConnectionMultiplexer.Connect(valkeyConfiguration.ConnectionString)
         );

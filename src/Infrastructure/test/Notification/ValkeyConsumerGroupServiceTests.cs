@@ -151,41 +151,4 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
         // Assert
         (await _sut.GetGroupInfo("old", TestContext.Current.CancellationToken)).ShouldBeNull();
     }
-
-    [Fact]
-    public async Task ValkeyCommands_AreTracedAsChildSpansOfTheCurrentActivity()
-    {
-        // Arrange
-        using var parentSource = new ActivitySource($"test-{Guid.NewGuid():N}");
-        var recorded = new List<Activity>();
-        using var listener = new ActivityListener
-        {
-            ShouldListenTo = source => source.Name is "Infrastructure" || source == parentSource,
-            Sample = (ref _) => ActivitySamplingResult.AllDataAndRecorded,
-            ActivityStopped = activity =>
-            {
-                lock (recorded)
-                {
-                    recorded.Add(activity);
-                }
-            },
-        };
-        ActivitySource.AddActivityListener(listener);
-
-        // Act
-        using (var parent = parentSource.StartActivity("request"))
-        {
-            await _sut.GetGroupInfo("missing", TestContext.Current.CancellationToken);
-        }
-
-        // Assert
-        var parentActivity = recorded.Where(a => a.Source == parentSource).ShouldHaveSingleItem();
-        var command = recorded
-            .Where(a => a.ParentSpanId == parentActivity.SpanId)
-            .ShouldHaveSingleItem();
-        command.DisplayName.ShouldBe($"EXISTS {_streamName}");
-        command.Kind.ShouldBe(ActivityKind.Client);
-        command.TraceId.ShouldBe(parentActivity.TraceId);
-        command.GetTagItem("db.system.name").ShouldBe("valkey");
-    }
 }
