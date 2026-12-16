@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using OpenTelemetry.Trace;
-using StackExchange.Redis;
+using Valkey.Glide;
 
 namespace Arbeidstilsynet.Receiver.DependencyInjection;
 
@@ -19,6 +19,20 @@ public record ValkeyConfiguration
     /// The connection string for Valkey (Redis).
     /// </summary>
     public required string ConnectionString { get; init; } = "localhost";
+
+    /// <summary>
+    /// Optional OTLP endpoint for Valkey GLIDE's native command tracing, e.g. <c>grpc://otel-collector:4317</c>
+    /// or <c>http://otel-collector:4318/v1/traces</c>.
+    /// Tracing is disabled when not set. GLIDE exports these spans itself; they are not linked to the
+    /// application's .NET traces.
+    /// </summary>
+    public string? TracesEndpoint { get; init; }
+
+    /// <summary>
+    /// Percentage (0-100) of Valkey commands to trace when <see cref="TracesEndpoint"/> is set.
+    /// Uses the GLIDE default (1) when not set.
+    /// </summary>
+    public uint? TracesSamplePercentage { get; init; }
 }
 
 /// <summary>
@@ -72,11 +86,8 @@ public static class DependencyInjectionExtensions
         MeldingerReceiverApiConfiguration meldingerReceiverApiConfiguration
     )
     {
-        services.AddSingleton<IConnectionMultiplexer>(sp =>
-            ConnectionMultiplexer.Connect(valkeyConfiguration.ConnectionString, options =>
-                options.AbortOnConnectFail = false
-            )
-        );
+        ValkeyTracing.Initialize(valkeyConfiguration);
+        services.AddSingleton(_ => new ValkeyConnection(valkeyConfiguration.ConnectionString));
         services.AddSingleton<ApiMeters>();
         services.AddOpenTelemetry().WithMetrics(options => options.AddMeter(ApiMeters.MeterName));
         services.AddScoped<IValkeyConsumer, ValkeyConsumer>();
@@ -95,7 +106,8 @@ public static class DependencyInjectionExtensions
     }
 
     /// <summary>
-    /// Registers OpenTelemetry tracing for the receiver client, including the receiver activity source and Redis instrumentation.
+    /// Registers OpenTelemetry tracing for the receiver client's activity source.
+    /// Valkey command tracing is configured separately via <see cref="ValkeyConfiguration.TracesEndpoint"/>.
     /// </summary>
     /// <param name="services">The service collection to register instrumentation in.</param>
     /// <returns>The same <see cref="IServiceCollection"/> for chaining.</returns>
@@ -106,7 +118,6 @@ public static class DependencyInjectionExtensions
             .WithTracing(options =>
             {
                 options.AddSource("AT.Common.MeldingerReceiver");
-                options.AddRedisInstrumentation();
             });
         return services;
     }
@@ -132,9 +143,7 @@ public static class DependencyInjectionExtensions
                 if (messageIds == null || messageIds.Length == 0)
                 {
                     var result = await redriver.GetPendingMessages();
-                    return await redriver.AcknowledgePendingMessages([
-                        .. result.Select(s => (MessageId)s.Key),
-                    ]);
+                    return await redriver.AcknowledgePendingMessages([.. result.Keys]);
                 }
                 return await redriver.AcknowledgePendingMessages([.. messageIds]);
             }
@@ -144,7 +153,7 @@ public static class DependencyInjectionExtensions
             ([FromServices] IMeldingerRedriver redriver, [FromQuery] string[]? messageIds) =>
             {
                 return messageIds is { Length: > 0 }
-                    ? redriver.RedrivePendingMessages([.. messageIds.Select(id => (MessageId)id)])
+                    ? redriver.RedrivePendingMessages(messageIds)
                     : redriver.RedrivePendingMessages();
             }
         );

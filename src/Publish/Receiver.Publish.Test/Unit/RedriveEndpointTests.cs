@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.Mvc.ApiExplorer;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Shouldly;
-using StackExchange.Redis;
 
 namespace Arbeidstilsynet.Receiver.Test;
 
@@ -32,9 +31,7 @@ public class RedriveEndpointTests
             RedriveExceptions = [],
         };
         redriver.RedrivePendingMessages().Returns(expected);
-        redriver
-            .RedrivePendingMessages(Arg.Any<IReadOnlyCollection<RedisValue>>())
-            .Returns(expected);
+        redriver.RedrivePendingMessages(Arg.Any<IReadOnlyCollection<string>>()).Returns(expected);
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddSingleton(redriver);
@@ -60,15 +57,15 @@ public class RedriveEndpointTests
             await redriver.Received(1).RedrivePendingMessages();
             await redriver
                 .DidNotReceive()
-                .RedrivePendingMessages(Arg.Any<IReadOnlyCollection<RedisValue>>());
+                .RedrivePendingMessages(Arg.Any<IReadOnlyCollection<string>>());
         }
         else
         {
-            RedisValue[] ids = query.Contains('&') ? ["1-0", "2-0"] : ["1-0"];
+            string[] ids = query.Contains('&') ? ["1-0", "2-0"] : ["1-0"];
             await redriver
                 .Received(1)
                 .RedrivePendingMessages(
-                    Arg.Is<IReadOnlyCollection<RedisValue>>(values => values.SequenceEqual(ids))
+                    Arg.Is<IReadOnlyCollection<string>>(values => values.SequenceEqual(ids))
                 );
             await redriver.DidNotReceive().RedrivePendingMessages();
         }

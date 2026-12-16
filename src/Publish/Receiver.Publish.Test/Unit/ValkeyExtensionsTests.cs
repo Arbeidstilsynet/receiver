@@ -5,18 +5,17 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Shouldly;
-using StackExchange.Redis;
 
 namespace Arbeidstilsynet.Receiver.Test;
 
-public class RedisExtensionsTests : IDisposable
+public class ValkeyExtensionsTests : IDisposable
 {
     private readonly IMeldingerClient _client = Substitute.For<IMeldingerClient>();
     private readonly IMeldingerConsumer _consumer = Substitute.For<IMeldingerConsumer>();
     private readonly IMeldingerConsumer _scopedConsumer = Substitute.For<IMeldingerConsumer>();
     private readonly ServiceProvider _services;
 
-    public RedisExtensionsTests()
+    public ValkeyExtensionsTests()
     {
         _services = new ServiceCollection()
             .AddMetrics()
@@ -47,7 +46,7 @@ public class RedisExtensionsTests : IDisposable
         };
         _client.GetMelding(snapshot.Id).Returns(current);
         _consumer.MaxConcurrency.Returns(maxConcurrency);
-        RedisValue messageId = "1-0";
+        string messageId = "1-0";
 
         var (successful, unsuccessful) = await _consumer.ConsumeNotifications(
             _services.GetRequiredService<IServiceScopeFactory>(),
@@ -88,7 +87,7 @@ public class RedisExtensionsTests : IDisposable
                     )
                     : Task.FromResult<Melding?>(null)
             );
-        RedisValue messageId = "1-0";
+        string messageId = "1-0";
 
         var (successful, unsuccessful) = await _consumer.ConsumeNotifications(
             _services.GetRequiredService<IServiceScopeFactory>(),
@@ -101,7 +100,7 @@ public class RedisExtensionsTests : IDisposable
         successful.ShouldBeEmpty();
         var error = unsuccessful.ShouldHaveSingleItem();
         error.MeldingId.ShouldBe(snapshot.Id);
-        error.ValkeyMessageId.ShouldBe((string)messageId!);
+        error.ValkeyMessageId.ShouldBe(messageId);
         error.ExceptionMessage.ShouldBe(
             failure == "missing"
                 ? $"Melding {snapshot.Id} no longer exists in receiver."
@@ -133,7 +132,7 @@ public class RedisExtensionsTests : IDisposable
         effectiveConsumer
             .ConsumeMelding(Arg.Any<Melding>())
             .Returns(Task.FromException(new InvalidOperationException("Consumer failed.")));
-        RedisValue messageId = "1-0";
+        string messageId = "1-0";
 
         var (successful, unsuccessful) = await _consumer.ConsumeNotifications(
             _services.GetRequiredService<IServiceScopeFactory>(),
@@ -147,7 +146,7 @@ public class RedisExtensionsTests : IDisposable
         var error = unsuccessful.ShouldHaveSingleItem();
         error.OriginalTraceId.ShouldBe(originalTraceId);
         error.MeldingId.ShouldBe(snapshot.Id);
-        error.ValkeyMessageId.ShouldBe((string)messageId!);
+        error.ValkeyMessageId.ShouldBe(messageId);
         error.ExceptionMessage.ShouldBe("Consumer failed.");
         await effectiveConsumer
             .Received(1)
@@ -161,8 +160,8 @@ public class RedisExtensionsTests : IDisposable
         var existing = CreateMelding();
         _client.GetMelding(missing.Id).Returns((Melding?)null);
         _client.GetMelding(existing.Id).Returns(existing);
-        RedisValue missingId = "1-0";
-        RedisValue existingId = "2-0";
+        string missingId = "1-0";
+        string existingId = "2-0";
 
         var (successful, unsuccessful) = await _consumer.ConsumeNotifications(
             _services.GetRequiredService<IServiceScopeFactory>(),

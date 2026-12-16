@@ -22,7 +22,7 @@ public interface IMeldingerRedriver
     /// </summary>
     /// <param name="messageIds">Stream message IDs returned by <see cref="GetPendingMessages"/>, not melding IDs.</param>
     /// <returns>A redrive result which summarizes the selected pending messages.</returns>
-    Task<RedriveResult> RedrivePendingMessages(IReadOnlyCollection<MessageId> messageIds);
+    Task<RedriveResult> RedrivePendingMessages(IReadOnlyCollection<string> messageIds);
 
     /// <summary>
     /// Gets all pending messages for the specified application and consumer group.
@@ -35,5 +35,5 @@ public interface IMeldingerRedriver
     /// </summary>
     /// <param name="messageIds">List of message Ids to acknowledge</param>
     /// <returns>Count of successfully acknowledged messages.</returns>
-    Task<long> AcknowledgePendingMessages(List<MessageId> messageIds);
+    Task<long> AcknowledgePendingMessages(List<string> messageIds);
 }

@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- refactor(nuget): the Valkey connection is now owned by an internal `ValkeyConnection` that connects asynchronously on first use and retries after a failed attempt. `IConnectionMultiplexer` is still registered and resolves the same shared connection.
+
+## 2.0.0
+
+### Changed
+
+- **BREAKING** chore(deps): replaced `StackExchange.Redis` with the native Valkey client [`Valkey.Glide`](https://glide.valkey.io/) in the receiver and the `Arbeidstilsynet.Receiver` package. GLIDE ships native binaries for Windows, macOS and glibc Linux (x64/arm64); Alpine/musl is not supported.
+- **BREAKING** feat(nuget): `IMeldingerRedriver.RedrivePendingMessages(...)` and `AcknowledgePendingMessages(...)` take `string` stream message IDs instead of `StackExchange.Redis.RedisValue`.
+- **BREAKING** chore(deps): removed `OpenTelemetry.Instrumentation.StackExchangeRedis`. `AddReceiverInstrumentation()` now only registers the receiver activity source. Valkey commands are traced as client spans (`db.system.name=valkey`) on the `AT.Common.MeldingerReceiver` / `Infrastructure` activity sources, parented to the current trace. The new optional `ValkeyConfiguration.TracesEndpoint` / `TracesSamplePercentage` settings enable GLIDE's native OpenTelemetry exporter, whose spans are not linked to .NET request traces yet ([valkey-glide-csharp#162](https://github.com/valkey-io/valkey-glide-csharp/issues/162)).
+- fix: the Valkey health check pings the server instead of relying on the connection flag, and the Valkey connection is opened lazily so the receiver still starts while Valkey is unreachable. The `ReceiverListener` background service retries connecting to Valkey with exponential backoff (up to 30s) instead of faulting and stopping the host.
+- feat(nuget): the `meldinger_consumer_pending_melding_count` gauge reads the consumer group's pending count (XINFO GROUPS) instead of reading all pending entries.
+
 ## 1.18.1
 
 ### Fixed

@@ -74,7 +74,6 @@ internal static class StartupExtensions
             .WithTracing(options =>
             {
                 options.AddSource(QuartzInstrumentation.ActivitySourceName);
-                options.AddRedisInstrumentation();
             });
 
         services.ConfigureCors(apiConfiguration.Cors, env.IsDevelopment());

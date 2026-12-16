@@ -6,7 +6,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Shouldly;
-using StackExchange.Redis;
 
 namespace Arbeidstilsynet.Receiver.Test;
 
@@ -15,7 +14,7 @@ public class MeldingerRedriverTests : IDisposable
     private readonly IValkeyConsumer _valkey = Substitute.For<IValkeyConsumer>();
     private readonly IMeldingerClient _client = Substitute.For<IMeldingerClient>();
     private readonly IMeldingerConsumer _consumer = Substitute.For<IMeldingerConsumer>();
-    private readonly Dictionary<RedisValue, Melding> _pending = [];
+    private readonly Dictionary<string, Melding> _pending = [];
     private readonly ServiceProvider _services;
     private readonly MeldingerRedriver _redriver;
     private readonly ConsumerManifest _manifest = new()
@@ -32,10 +31,10 @@ public class MeldingerRedriverTests : IDisposable
         _consumer.ConsumerManifest.Returns(_manifest);
         _valkey.GetPendingMessagesAsync(_manifest).Returns(_ => new(_pending));
         _valkey
-            .AcknowledgeMessagesAsync(_manifest, Arg.Any<IEnumerable<RedisValue>>())
+            .AcknowledgeMessagesAsync(_manifest, Arg.Any<IEnumerable<string>>())
             .Returns(call =>
             {
-                var ids = call.ArgAt<IEnumerable<RedisValue>>(1).ToList();
+                var ids = call.ArgAt<IEnumerable<string>>(1).ToList();
                 return (long)ids.Count(id => _pending.Remove(id));
             });
         _services = new ServiceCollection()
@@ -64,7 +63,7 @@ public class MeldingerRedriverTests : IDisposable
         var result = await _redriver.RedrivePendingMessages(["1-0", "1-0", "3-0", "99-0"]);
 
         AssertResult(result, 1, 0);
-        _pending.Keys.ShouldBe([(RedisValue)"2-0"]);
+        _pending.Keys.ShouldBe(["2-0"]);
         await _consumer.Received(1).ConsumeMelding(selected);
         await _consumer.DidNotReceive().ConsumeMelding(other);
         await _consumer.DidNotReceive().ConsumeMelding(alreadyAcknowledged);
@@ -72,9 +71,7 @@ public class MeldingerRedriverTests : IDisposable
             .Received(1)
             .AcknowledgeMessagesAsync(
                 _manifest,
-                Arg.Is<IEnumerable<RedisValue>>(ids =>
-                    ids.SequenceEqual(new RedisValue[] { "1-0" })
-                )
+                Arg.Is<IEnumerable<string>>(ids => ids.SequenceEqual(new string[] { "1-0" }))
             );
     }
 
@@ -120,7 +117,7 @@ public class MeldingerRedriverTests : IDisposable
         error.ValkeyMessageId.ShouldBe("1-0");
         error.MeldingId.ShouldBe(failing.Id);
         error.ExceptionMessage.ShouldBe("Consumer failed.");
-        _pending.Keys.OrderBy(id => id.ToString()).ShouldBe(new RedisValue[] { "1-0", "3-0" });
+        _pending.Keys.OrderBy(id => id.ToString()).ShouldBe(new string[] { "1-0", "3-0" });
         await _consumer.Received(1).ConsumeMelding(successful);
         await _consumer.DidNotReceive().ConsumeMelding(unselected);
     }
@@ -155,7 +152,7 @@ public class MeldingerRedriverTests : IDisposable
         await AssertNoProcessing();
     }
 
-    private Melding AddPending(RedisValue id)
+    private Melding AddPending(string id)
     {
         var melding = new Melding
         {
@@ -182,10 +179,7 @@ public class MeldingerRedriverTests : IDisposable
         await _client.DidNotReceive().GetMelding(Arg.Any<Guid>());
         await _valkey
             .DidNotReceive()
-            .AcknowledgeMessagesAsync(
-                Arg.Any<ConsumerManifest>(),
-                Arg.Any<IEnumerable<RedisValue>>()
-            );
+            .AcknowledgeMessagesAsync(Arg.Any<ConsumerManifest>(), Arg.Any<IEnumerable<string>>());
     }
 
     public void Dispose() => _services.Dispose();

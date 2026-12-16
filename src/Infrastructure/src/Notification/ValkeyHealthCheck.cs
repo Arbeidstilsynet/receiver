@@ -1,31 +1,24 @@
 using Microsoft.Extensions.Diagnostics.HealthChecks;
-using StackExchange.Redis;
 
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Notification;
 
-internal class ValkeyHealthCheck : IHealthCheck
+internal class ValkeyHealthCheck(ValkeyConnection valkeyConnection) : IHealthCheck
 {
-    private readonly IConnectionMultiplexer _connectionMultiplexer;
-
-    public ValkeyHealthCheck(IConnectionMultiplexer connectionMultiplexer)
-    {
-        _connectionMultiplexer = connectionMultiplexer;
-    }
-
-    public Task<HealthCheckResult> CheckHealthAsync(
+    public async Task<HealthCheckResult> CheckHealthAsync(
         HealthCheckContext context,
         CancellationToken cancellationToken = default
     )
     {
-        if (_connectionMultiplexer.IsConnected)
+        try
         {
-            return Task.FromResult(
-                HealthCheckResult.Healthy("Successfully validated valkey connection.")
-            );
+            // GLIDE's IsConnected flag does not reflect outages, so ping instead.
+            var db = await valkeyConnection.GetDatabaseAsync(cancellationToken);
+            await db.PingAsync();
+            return HealthCheckResult.Healthy("Successfully validated valkey connection.");
         }
-        else
+        catch (Exception e)
         {
-            return Task.FromResult(HealthCheckResult.Degraded($"Could not reach valkey db."));
+            return HealthCheckResult.Degraded("Could not reach valkey db.", e);
         }
     }
 }

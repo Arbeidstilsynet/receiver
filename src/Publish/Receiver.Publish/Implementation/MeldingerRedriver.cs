@@ -14,7 +14,7 @@ internal class MeldingerRedriver(
     ILogger<MeldingerRedriver> logger
 ) : IMeldingerRedriver
 {
-    public async Task<long> AcknowledgePendingMessages(List<MessageId> messageIds)
+    public async Task<long> AcknowledgePendingMessages(List<string> messageIds)
     {
         if (meldingerConsumer.ConsumerManifest.AppRegistrations is not { Count: > 0 })
         {
@@ -42,12 +42,12 @@ internal class MeldingerRedriver(
         var pending = await valkeyConsumer.GetPendingMessagesAsync(
             meldingerConsumer.ConsumerManifest
         );
-        return pending.ToDictionary(kvp => (string)kvp.Key!, kvp => kvp.Value);
+        return pending;
     }
 
     public Task<RedriveResult> RedrivePendingMessages() => RedrivePendingMessagesCore(null);
 
-    public Task<RedriveResult> RedrivePendingMessages(IReadOnlyCollection<MessageId> messageIds)
+    public Task<RedriveResult> RedrivePendingMessages(IReadOnlyCollection<string> messageIds)
     {
         ArgumentNullException.ThrowIfNull(messageIds);
         return RedrivePendingMessagesCore(messageIds);
