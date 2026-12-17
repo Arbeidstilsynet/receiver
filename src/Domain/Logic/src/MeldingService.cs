@@ -91,25 +91,26 @@ internal class MeldingService : IMeldingService
                 cancellationToken
             );
         }
-        catch (MeldingAlreadyExistsException)
+        catch (MeldingAlreadyExistsException e)
         {
             // Another request (e.g. the recovery job on another replica) persisted the same melding meanwhile.
-            // It also runs the post actions, so running them here would only notify consumers twice.
             var concurrentMelding = await _meldingRepository.GetMelding(
                 meldingId,
                 cancellationToken
-            );
-            if (concurrentMelding == null)
-            {
-                throw;
-            }
+            )
+                ?? throw new InvalidOperationException(
+                    $"Melding {meldingId} was reported as existing but could not be loaded.",
+                    e
+                );
             _logger.LogMeldingPersistedConcurrently(meldingId);
             await DeleteUploadsNotPartOf(
                 concurrentMelding,
                 [mainDocumentUpload, structuredDocumentUpload, .. attachmentUploads],
                 cancellationToken
             );
-            return concurrentMelding;
+            // Like for an already persisted melding, the post actions run again (at-least-once), so the melding is
+            // notified even if the other request fails before running them.
+            melding = concurrentMelding;
         }
 
         await RunPostActions(melding, cancellationToken);
@@ -214,6 +215,8 @@ internal class MeldingService : IMeldingService
     private async Task RunPostActions(Melding melding, CancellationToken cancellationToken)
     {
         using var activity = Tracer.Source.StartActivity("Executing Post Actions");
+        // Later actions depend on earlier ones (e.g. Altinn completion on the notification), so a failure skips the
+        // rest. The melding is then processed again by a retry or the recovery job.
         foreach (var action in _postMeldingActions)
         {
             try
@@ -223,6 +226,7 @@ internal class MeldingService : IMeldingService
             catch (Exception exception)
             {
                 _logger.LogPostActionError(action.Name, melding, exception);
+                return;
             }
         }
     }

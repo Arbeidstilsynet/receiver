@@ -61,46 +61,56 @@ internal static class ValkeyExtensions
         ApiMeters apiMeters,
         ILogger logger,
         bool triggeredFromRedrive = false,
-        Func<MessageId, ConsumeFailure?, Task>? onCompleted = null
+        Func<MessageId, ConsumeFailure?, Task>? onCompleted = null,
+        CancellationToken cancellationToken = default
     )
     {
         var maxConcurrency = consumer.MaxConcurrency ?? 1;
         var successful = new ConcurrentBag<MessageId>();
         var failures = new ConcurrentBag<ConsumeFailure>();
 
-        await Parallel.ForEachAsync(
-            notifications,
-            new ParallelOptions { MaxDegreeOfParallelism = maxConcurrency },
-            async (kvp, ct) =>
-            {
-                // For parallel processing, each message gets its own scope and consumer.
-                // For sequential, reuse the caller-provided consumer directly.
-                using var scope = scopeFactory.CreateScope();
-                var effectiveConsumer =
-                    maxConcurrency > 1
-                        ? scope.ServiceProvider.GetRequiredService<IMeldingerConsumer>()
-                        : consumer;
-                var failure = await effectiveConsumer.ConsumeMelding(
-                    kvp,
-                    scope.ServiceProvider,
-                    apiMeters,
-                    logger,
-                    triggeredFromRedrive
-                );
-                if (failure is null)
+        try
+        {
+            await Parallel.ForEachAsync(
+                notifications,
+                new ParallelOptions
                 {
-                    successful.Add(kvp.Key);
-                }
-                else
+                    MaxDegreeOfParallelism = maxConcurrency,
+                    CancellationToken = cancellationToken,
+                },
+                async (kvp, ct) =>
                 {
-                    failures.Add(failure);
+                    // For parallel processing, each message gets its own scope and consumer.
+                    // For sequential, reuse the caller-provided consumer directly.
+                    using var scope = scopeFactory.CreateScope();
+                    var effectiveConsumer =
+                        maxConcurrency > 1
+                            ? scope.ServiceProvider.GetRequiredService<IMeldingerConsumer>()
+                            : consumer;
+                    var failure = await effectiveConsumer.ConsumeMelding(
+                        kvp,
+                        scope.ServiceProvider,
+                        apiMeters,
+                        logger,
+                        triggeredFromRedrive
+                    );
+                    if (failure is null)
+                    {
+                        successful.Add(kvp.Key);
+                    }
+                    else
+                    {
+                        failures.Add(failure);
+                    }
+                    if (onCompleted is not null)
+                    {
+                        await onCompleted(kvp.Key, failure);
+                    }
                 }
-                if (onCompleted is not null)
-                {
-                    await onCompleted(kvp.Key, failure);
-                }
-            }
-        );
+            );
+        }
+        // Cancellation only stops starting new meldinger; the ones already being consumed have completed.
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
 
         return (successful.ToList(), failures.ToList());
     }

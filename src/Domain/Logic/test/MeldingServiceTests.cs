@@ -51,6 +51,7 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
         Substitute.For<IPostMeldingPersistedAction>();
 
     private readonly MeldingService _sut;
+    private IMapper Mapper { get; }
     private readonly IVirusScanService _virusScanService = Substitute.For<IVirusScanService>();
 
     private readonly ISubscriptionService _subscriptionService =
@@ -62,6 +63,7 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
         _postMeldingPersistedAction.Name.Returns("TestAction");
 
         var mapper = fixture.GetService<IMapper>(testOutputHelper)!;
+        Mapper = mapper;
         _subscriptionService
             .ShouldMeldingForAppIdBeIgnored(Arg.Any<MessageSource>(), Arg.Any<string>())
             .Returns(Task.FromResult(false));
@@ -362,5 +364,79 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
                 ),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    [Fact]
+    public async Task ProcessMelding_WhenPersistedConcurrently_RunsPostActionsAndDeletesUnusedUploads()
+    {
+        //arrange
+        var request = SampleMeldingRequest with
+        {
+            MeldingId = Guid.NewGuid(),
+            StructuredData = null,
+            Attachments = [],
+        };
+        var concurrentMelding = TestData.CreateMeldingFaker().Generate() with
+        {
+            MainContentId = Guid.NewGuid(),
+        };
+        _documentStorage
+            .Upload(Arg.Any<UploadRequest>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new UploadResponse
+                {
+                    PersistedDocument = new DocumentStorageDto
+                    {
+                        DocumentId = Guid.NewGuid(),
+                        InternalDocumentReference = "unused-upload",
+                        ContentType = "application/pdf",
+                        FileName = "main-content.pdf",
+                        ScanResult = DocumentScanResult.Clean,
+                    },
+                }
+            );
+        _meldingRepository
+            .GetMelding(request.MeldingId, Arg.Any<CancellationToken>())
+            .Returns((Melding?)null, concurrentMelding);
+        _meldingRepository
+            .CreateMelding(default!, default!)
+            .ThrowsAsyncForAnyArgs(new MeldingAlreadyExistsException(request.MeldingId));
+        //act
+        var result = await _sut.ProcessMelding(request, TestContext.Current.CancellationToken);
+        //assert
+        result.ShouldBe(concurrentMelding);
+        await _documentStorage.Received(1).Delete("unused-upload", Arg.Any<CancellationToken>());
+        await _postMeldingPersistedAction
+            .Received(1)
+            .RunPostActionFor(concurrentMelding, TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task ProcessMelding_WhenPostActionFails_SkipsLaterPostActions()
+    {
+        //arrange
+        var laterAction = Substitute.For<IPostMeldingPersistedAction>();
+        var sut = new MeldingService(
+            _documentStorage,
+            _meldingRepository,
+            _virusScanService,
+            _subscriptionService,
+            [_postMeldingPersistedAction, laterAction],
+            Mapper,
+            _logger
+        );
+        var existingRequest = SampleMeldingRequest with { MeldingId = Guid.NewGuid() };
+        _meldingRepository
+            .GetMelding(existingRequest.MeldingId, Arg.Any<CancellationToken>())
+            .Returns(TestData.CreateMeldingFaker().Generate());
+        _postMeldingPersistedAction
+            .RunPostActionFor(Arg.Any<Melding>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new Exception("notification failed"));
+        //act
+        await sut.ProcessMelding(existingRequest, TestContext.Current.CancellationToken);
+        //assert
+        await laterAction
+            .DidNotReceiveWithAnyArgs()
+            .RunPostActionFor(default!, TestContext.Current.CancellationToken);
     }
 }

@@ -5,8 +5,9 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db.Migrations;
 
 /// <summary>
-/// Makes consumer names unique. Concurrent registrations could create duplicate rows for one consumer; the
-/// newest row per consumer is kept, the registered apps of the others are removed by the cascading foreign keys.
+/// Makes consumer names unique. Concurrent registrations could create duplicate rows for one consumer. Each of them
+/// may track its own Altinn subscription, so the migration doesn't pick one: it fails while duplicates exist, and
+/// they have to be reconciled manually (unsubscribe the obsolete Altinn subscriptions, delete the obsolete rows).
 /// </summary>
 public partial class UniqueConsumerName : Migration
 {
@@ -15,17 +16,21 @@ public partial class UniqueConsumerName : Migration
     {
         migrationBuilder.Sql(
             """
-            DELETE FROM public.registered_subscriptions
-            WHERE "Id" IN (
-                SELECT "Id" FROM (
-                    SELECT "Id", row_number() OVER (
-                        PARTITION BY "ConsumerName"
-                        ORDER BY "UpdatedAt" DESC, "CreatedAt" DESC, "Id"
-                    ) AS rank
+            DO $$
+            DECLARE duplicates text;
+            BEGIN
+                SELECT string_agg(quote_literal("ConsumerName"), ', ')
+                INTO duplicates
+                FROM (
+                    SELECT "ConsumerName"
                     FROM public.registered_subscriptions
-                ) ranked
-                WHERE ranked.rank > 1
-            );
+                    GROUP BY "ConsumerName"
+                    HAVING count(*) > 1
+                ) duplicated;
+                IF duplicates IS NOT NULL THEN
+                    RAISE EXCEPTION 'registered_subscriptions contains several rows for the consumers %. Unsubscribe the obsolete Altinn subscriptions and delete the obsolete rows before migrating.', duplicates;
+                END IF;
+            END $$;
             """
         );
 

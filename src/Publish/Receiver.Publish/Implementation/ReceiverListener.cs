@@ -21,17 +21,8 @@ internal class ReceiverListener(
 {
     internal TimeSpan InitialConnectRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
     internal TimeSpan MaxConnectRetryDelay { get; init; } = TimeSpan.FromSeconds(30);
-
-    /// <summary>
-    /// How often consumers of scaled-down or replaced replicas are removed from the consumer group.
-    /// </summary>
-    internal static readonly TimeSpan StaleConsumerCleanupInterval = TimeSpan.FromHours(1);
-
-    /// <summary>
-    /// How long another replica must have been idle (without pending entries) before it is removed from the group.
-    /// Live replicas read from the group at least once per poll interval.
-    /// </summary>
-    internal static readonly TimeSpan StaleConsumerMinIdle = TimeSpan.FromHours(24);
+    internal TimeSpan InitialSubscribeRetryDelay { get; init; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan MaxSubscribeRetryDelay { get; init; } = TimeSpan.FromMinutes(5);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -43,28 +34,75 @@ internal class ReceiverListener(
 
         CheckIfConsumerManifestIsValid(consumer.ConsumerManifest);
 
-        try
-        {
-            await meldingerClient.SubscribeConsumer(consumer.ConsumerManifest);
-            logger.LogInformation(
-                "Consumer {ConsumerName} was successfully registered for consumer. Listening to the following apps: {AppRegistrations}",
-                consumer.ConsumerManifest.ConsumerName,
-                consumer.ConsumerManifest.AppRegistrations
-            );
-        }
-        catch (Exception e)
-        {
-            logger.LogError(
-                e,
-                "Could not connect subscribe to receiver backend. Is the receiver backend available?"
-            );
-        }
-
-        var connection = await ConnectToValkeyWithRetry(
-            scope.ServiceProvider,
+        // Listening doesn't depend on the registration, so it starts while the registration is retried.
+        var subscribing = SubscribeWithRetry(
+            meldingerClient,
+            consumer.ConsumerManifest,
             logger,
             stoppingToken
         );
+        try
+        {
+            await Listen(scope.ServiceProvider, consumer, apiMeters, logger, stoppingToken);
+        }
+        finally
+        {
+            await subscribing;
+        }
+    }
+
+    private async Task SubscribeWithRetry(
+        IMeldingerClient meldingerClient,
+        ConsumerManifest consumerManifest,
+        ILogger<ReceiverListener> logger,
+        CancellationToken stoppingToken
+    )
+    {
+        var delay = InitialSubscribeRetryDelay;
+        for (var attempt = 1; !stoppingToken.IsCancellationRequested; attempt++)
+        {
+            try
+            {
+                await meldingerClient.SubscribeConsumer(consumerManifest);
+                logger.LogInformation(
+                    "Consumer {ConsumerName} was successfully registered for consumer. Listening to the following apps: {AppRegistrations}",
+                    consumerManifest.ConsumerName,
+                    consumerManifest.AppRegistrations
+                );
+                return;
+            }
+            catch (Exception e)
+            {
+                logger.Log(
+                    attempt == 1 ? LogLevel.Error : LogLevel.Warning,
+                    e,
+                    "Could not register consumer {ConsumerName} at the receiver backend (attempt {Attempt}). Retrying in {RetryDelay}.",
+                    consumerManifest.ConsumerName,
+                    attempt,
+                    delay
+                );
+            }
+            try
+            {
+                await Task.Delay(delay, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxSubscribeRetryDelay.Ticks));
+        }
+    }
+
+    private async Task Listen(
+        IServiceProvider serviceProvider,
+        IMeldingerConsumer consumer,
+        ApiMeters apiMeters,
+        ILogger<ReceiverListener> logger,
+        CancellationToken stoppingToken
+    )
+    {
+        var connection = await ConnectToValkeyWithRetry(serviceProvider, logger, stoppingToken);
         if (connection is null)
         {
             logger.LogInformation(
@@ -75,7 +113,7 @@ internal class ReceiverListener(
         var (valkey, channel) = connection.Value;
         var retryPolicy = RetryPolicy.From(consumer);
 
-        await RunStartupMigrations(scope.ServiceProvider, consumer, retryPolicy, logger);
+        await RunStartupMigrations(serviceProvider, consumer, retryPolicy, logger);
 
         var _ = apiMeters._meter.CreateObservableUpDownCounter(
             "meldinger_consumer_pending_melding_count",
@@ -83,8 +121,6 @@ internal class ReceiverListener(
             "meldinger",
             "Counts the number of meldinger in the consumer's dead-letter queue"
         );
-
-        var lastStaleConsumerCleanup = DateTime.MinValue;
 
         // Errors (e.g. valkey being briefly unavailable) are logged, and processing is retried on the next
         // notification or poll, instead of stopping the listener.
@@ -101,11 +137,6 @@ internal class ReceiverListener(
                     logger,
                     stoppingToken
                 );
-                if (DateTime.UtcNow - lastStaleConsumerCleanup >= StaleConsumerCleanupInterval)
-                {
-                    lastStaleConsumerCleanup = DateTime.UtcNow;
-                    await DeleteStaleConsumers(valkey, consumer.ConsumerManifest, logger);
-                }
             }
             catch (Exception e) when (!stoppingToken.IsCancellationRequested)
             {
@@ -195,26 +226,6 @@ internal class ReceiverListener(
                     consumer.ConsumerManifest.ConsumerName
                 );
             }
-        }
-    }
-
-    private static async Task DeleteStaleConsumers(
-        IValkeyConsumer valkey,
-        ConsumerManifest consumerManifest,
-        ILogger<ReceiverListener> logger
-    )
-    {
-        var deleted = await valkey.DeleteStaleConsumersAsync(
-            consumerManifest,
-            StaleConsumerMinIdle
-        );
-        if (deleted.Count > 0)
-        {
-            logger.LogInformation(
-                "Removed the idle consumers [{StaleConsumerNames}] from consumer group {ConsumerName}",
-                string.Join(", ", deleted),
-                consumerManifest.ConsumerName
-            );
         }
     }
 
@@ -444,7 +455,7 @@ internal class ReceiverListener(
             consumer,
             valkey,
             inFlight,
-            TimeSpan.FromMilliseconds(Math.Max(10, retryPolicy.RetryAfter.TotalMilliseconds / 3)),
+            retryPolicy.RetryAfter / 3,
             logger,
             stopRenewing.Token
         );

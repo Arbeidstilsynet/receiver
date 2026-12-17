@@ -164,6 +164,46 @@ public class ReceiverListenerTests
         listener.ExecuteTask!.IsFaulted.ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task ExecuteAsync_WhenRegistrationFails_RetriesUntilRegistered()
+    {
+        //arrange
+        var client = Substitute.For<IMeldingerClient>();
+        var registered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var attempts = 0;
+        client
+            .SubscribeConsumer(Arg.Any<ConsumerManifest>())
+            .Returns(call =>
+            {
+                if (++attempts <= 2)
+                {
+                    throw new HttpRequestException("receiver unavailable");
+                }
+                registered.TrySetResult();
+                return call.Arg<ConsumerManifest>();
+            });
+        using var provider = CreateServiceProvider(
+            () => Substitute.For<IConnectionMultiplexer>(),
+            Substitute.For<IValkeyConsumer>(),
+            client: client
+        );
+        var listener = CreateListener(provider);
+
+        //act
+        await listener.StartAsync(TestContext.Current.CancellationToken);
+        await registered.Task.WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken
+        );
+        await listener.StopAsync(TestContext.Current.CancellationToken);
+
+        //assert
+        attempts.ShouldBe(3);
+        listener.ExecuteTask!.IsFaulted.ShouldBeFalse();
+    }
+
     private static ReceiverListener CreateListener(ServiceProvider provider) =>
         new(
             provider.GetRequiredService<IServiceScopeFactory>(),
@@ -172,12 +212,15 @@ public class ReceiverListenerTests
         {
             InitialConnectRetryDelay = TimeSpan.FromMilliseconds(10),
             MaxConnectRetryDelay = TimeSpan.FromMilliseconds(20),
+            InitialSubscribeRetryDelay = TimeSpan.FromMilliseconds(10),
+            MaxSubscribeRetryDelay = TimeSpan.FromMilliseconds(20),
         };
 
     private static ServiceProvider CreateServiceProvider(
         Func<IConnectionMultiplexer> connect,
         IValkeyConsumer valkey,
-        IConsumerStartupMigration? migration = null
+        IConsumerStartupMigration? migration = null,
+        IMeldingerClient? client = null
     )
     {
         var consumer = Substitute.For<IMeldingerConsumer>();
@@ -215,7 +258,7 @@ public class ReceiverListenerTests
         services.AddSingleton(_ => new ValkeyConnection(() => Task.FromResult(connect())));
         services.AddScoped(_ => valkey);
         services.AddScoped(_ => consumer);
-        services.AddScoped(_ => Substitute.For<IMeldingerClient>());
+        services.AddScoped(_ => client ?? Substitute.For<IMeldingerClient>());
         if (migration is not null)
         {
             services.AddScoped(_ => migration);

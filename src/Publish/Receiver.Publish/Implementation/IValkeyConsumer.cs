@@ -62,16 +62,6 @@ internal interface IValkeyConsumer
     );
 
     /// <summary>
-    /// Deletes other consumers (replicas) of the group that have no pending entries and have been idle for at least
-    /// <paramref name="minIdle"/>, e.g. replicas that were scaled down or replaced.
-    /// </summary>
-    /// <returns>The names of the deleted consumers.</returns>
-    Task<IReadOnlyList<string>> DeleteStaleConsumersAsync(
-        ConsumerManifest consumerManifest,
-        TimeSpan minIdle
-    );
-
-    /// <summary>
     /// Takes the consumer's redrive lock, unless another redrive holds it.
     /// </summary>
     Task<bool> TryAcquireRedriveLockAsync(

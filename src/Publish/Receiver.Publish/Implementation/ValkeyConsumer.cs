@@ -163,36 +163,6 @@ internal class ValkeyConsumer : IValkeyConsumer
         return renewed.Select(id => id.ToString()).ToHashSet();
     }
 
-    public async Task<IReadOnlyList<string>> DeleteStaleConsumersAsync(
-        ConsumerManifest consumerManifest,
-        TimeSpan minIdle
-    )
-    {
-        var groupName = GetGroupName(consumerManifest);
-        var db = await _valkeyConnection.GetDatabaseAsync();
-        var consumers = await ValkeyCommandTracing.Trace("XINFO CONSUMERS", StreamName, () =>
-            db.StreamConsumerInfoAsync(StreamName, groupName)
-        );
-
-        // Consumers with pending entries are kept until other replicas have claimed their entries: deleting a
-        // consumer also deletes its pending entries, which would then never be retried.
-        var stale = consumers
-            .Where(c =>
-                c.Name != ConsumerName
-                && c.PendingMessageCount == 0
-                && c.IdleTimeInMilliseconds > minIdle.TotalMilliseconds
-            )
-            .Select(c => c.Name)
-            .ToList();
-        foreach (var consumerName in stale)
-        {
-            await ValkeyCommandTracing.Trace("XGROUP DELCONSUMER", StreamName, () =>
-                db.StreamDeleteConsumerAsync(StreamName, groupName, consumerName)
-            );
-        }
-        return stale;
-    }
-
     public async Task<bool> TryAcquireRedriveLockAsync(
         ConsumerManifest consumerManifest,
         string token,

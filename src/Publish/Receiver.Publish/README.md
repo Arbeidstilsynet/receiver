@@ -210,9 +210,11 @@ Terms used below and in the API:
   so other replicas don't retry it, even when `ConsumeMelding` runs longer than `RetryAfterMilliseconds`.
   Only meldinger of a replica that stopped or crashed are retried by another replica, after
   `RetryAfterMilliseconds`. A replica only moves meldinger to the DLQ that are still pending for it.
-  Consumers of replicas that have had no pending meldinger for 24 hours are removed from the group
-  (checked hourly). Delivery is still at-least-once (for example after a crash), so `ConsumeMelding`
-  must be idempotent.
+  `RetryAfterMilliseconds` must be at least 1000 (smaller values are raised to 1000). Consumers of stopped
+  replicas stay in the consumer group; their pending meldinger are retried by the other replicas. Delivery is
+  still at-least-once (for example after a crash), so `ConsumeMelding` must be idempotent.
+- The consumer registers itself at the receiver on startup and retries with backoff (up to every 5 minutes)
+  until it succeeds; consuming starts meanwhile.
 - **Upgrading from 1.x:** on its first start, each consumer moves its pending meldinger that have
   been idle for `RetryAfterMilliseconds` to the DLQ with reason `migrated`, without consuming them.
   This happens once per consumer (tracked by the Valkey key
@@ -257,4 +259,6 @@ For programmatic use, inject `IMeldingerRedriver`:
 
 Only one redrive per consumer runs at a time, across all replicas (Valkey lock key
 `{meldinger-receiver}:redrive-lock:<ConsumerName>`). A concurrent `RedriveDeadLetters` call throws
-`RedriveInProgressException`.
+`RedriveInProgressException`. If the lock is lost during a redrive (e.g. Valkey was unavailable for longer than
+the lock's expiry), the redrive stops starting dead letters; the remaining and the already consumed dead letters
+stay in the DLQ and are reported in `RedriveResult.Failures`.

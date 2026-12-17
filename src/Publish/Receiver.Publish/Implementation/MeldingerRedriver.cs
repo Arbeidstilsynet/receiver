@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
 using Arbeidstilsynet.Receiver.Model;
 using Arbeidstilsynet.Receiver.Ports;
@@ -75,25 +76,46 @@ internal class MeldingerRedriver(
         {
             throw new RedriveInProgressException(manifest.ConsumerName);
         }
+        using var lockLost = new CancellationTokenSource();
         using var stopRenewing = new CancellationTokenSource();
-        var renewing = RenewLockWhileRedriving(lockToken, stopRenewing.Token);
+        var renewing = RenewLockWhileRedriving(lockToken, lockLost, stopRenewing.Token);
         try
         {
-            return await RedriveLocked(deadLetterIds);
+            return await RedriveLocked(lockToken, deadLetterIds, lockLost.Token);
         }
         finally
         {
             await stopRenewing.CancelAsync();
             await renewing;
-            await valkeyConsumer.ReleaseRedriveLockAsync(manifest, lockToken);
+            try
+            {
+                await valkeyConsumer.ReleaseRedriveLockAsync(manifest, lockToken);
+            }
+            catch (Exception e)
+            {
+                // The lock expires by itself; failing here would hide the outcome of the redrive.
+                logger.LogWarning(
+                    e,
+                    "Could not release the redrive lock of consumer {ConsumerName}",
+                    manifest.ConsumerName
+                );
+            }
         }
     }
 
+    /// <summary>
+    /// Renews the redrive lock until <paramref name="cancellationToken"/> is cancelled. Cancels
+    /// <paramref name="lockLost"/> once the lock is owned by another redrive or may have expired, because it
+    /// couldn't be renewed for <see cref="LockExpiry"/>.
+    /// </summary>
     private async Task RenewLockWhileRedriving(
         string lockToken,
+        CancellationTokenSource lockLost,
         CancellationToken cancellationToken
     )
     {
+        var consumerName = meldingerConsumer.ConsumerManifest.ConsumerName;
+        var lastRenewal = Stopwatch.StartNew();
         using var timer = new PeriodicTimer(LockExpiry / 3);
         try
         {
@@ -102,38 +124,52 @@ internal class MeldingerRedriver(
                 try
                 {
                     if (
-                        !await valkeyConsumer.RenewRedriveLockAsync(
+                        await valkeyConsumer.RenewRedriveLockAsync(
                             meldingerConsumer.ConsumerManifest,
                             lockToken,
                             LockExpiry
                         )
                     )
                     {
-                        logger.LogWarning(
-                            "Lost the redrive lock of consumer {ConsumerName}; another redrive may run concurrently.",
-                            meldingerConsumer.ConsumerManifest.ConsumerName
-                        );
-                        return;
+                        lastRenewal.Restart();
+                        continue;
                     }
+                    logger.LogWarning(
+                        "Lost the redrive lock of consumer {ConsumerName}; stopping the redrive.",
+                        consumerName
+                    );
                 }
                 catch (Exception e)
                 {
                     logger.LogWarning(
                         e,
                         "Could not renew the redrive lock of consumer {ConsumerName}",
-                        meldingerConsumer.ConsumerManifest.ConsumerName
+                        consumerName
+                    );
+                    if (lastRenewal.Elapsed < LockExpiry)
+                    {
+                        continue;
+                    }
+                    logger.LogWarning(
+                        "The redrive lock of consumer {ConsumerName} may have expired; stopping the redrive.",
+                        consumerName
                     );
                 }
+                await lockLost.CancelAsync();
+                return;
             }
         }
         catch (OperationCanceledException) { }
     }
 
-    private async Task<RedriveResult> RedriveLocked(IReadOnlyCollection<MessageId>? deadLetterIds)
+    private async Task<RedriveResult> RedriveLocked(
+        string lockToken,
+        IReadOnlyCollection<MessageId>? deadLetterIds,
+        CancellationToken lockLost
+    )
     {
-        var deadLetters = await valkeyConsumer.GetDeadLettersAsync(
-            meldingerConsumer.ConsumerManifest
-        );
+        var manifest = meldingerConsumer.ConsumerManifest;
+        var deadLetters = await valkeyConsumer.GetDeadLettersAsync(manifest);
 
         if (deadLetterIds is not null)
         {
@@ -143,25 +179,53 @@ internal class MeldingerRedriver(
                 .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
         }
 
+        // Once the lock is lost, no further dead letters are consumed, since another redrive may consume them too.
         var (successful, failures) = await meldingerConsumer.ConsumeMeldinger(
             serviceScopeFactory,
             deadLetters,
             apiMeters,
             logger,
-            true
+            true,
+            cancellationToken: lockLost
+        );
+
+        // Only the owner of the lock may delete dead letters: another redrive may still be consuming them.
+        if (
+            successful.Count != 0
+            && (
+                lockLost.IsCancellationRequested
+                || !await valkeyConsumer.RenewRedriveLockAsync(manifest, lockToken, LockExpiry)
+            )
+        )
+        {
+            logger.LogWarning(
+                "Lost the redrive lock of consumer {ConsumerName}; keeping {Count} consumed dead letters in the dead-letter queue.",
+                manifest.ConsumerName,
+                successful.Count
+            );
+            failures.AddRange(
+                successful.Select(id =>
+                    NotDeleted(id, deadLetters[id], "Consumed, but kept in the dead-letter queue")
+                )
+            );
+            successful = [];
+        }
+
+        var processed = successful.Concat(failures.Select(f => f.MessageId)).ToHashSet();
+        failures.AddRange(
+            deadLetters
+                .Where(kvp => !processed.Contains(kvp.Key))
+                .Select(kvp => NotDeleted(kvp.Key, kvp.Value, "Not consumed"))
         );
 
         if (successful.Count != 0)
         {
-            _ = await valkeyConsumer.DeleteDeadLettersAsync(
-                meldingerConsumer.ConsumerManifest,
-                successful
-            );
+            _ = await valkeyConsumer.DeleteDeadLettersAsync(manifest, successful);
 
             logger.LogInformation(
                 "Redrove {Count} dead letters for consumer {ConsumerName}",
                 successful.Count,
-                meldingerConsumer.ConsumerManifest.ConsumerName
+                manifest.ConsumerName
             );
         }
         return new()
@@ -171,4 +235,12 @@ internal class MeldingerRedriver(
             Failures = failures,
         };
     }
+
+    private static ConsumeFailure NotDeleted(MessageId id, Melding melding, string outcome) =>
+        new()
+        {
+            MessageId = id,
+            MeldingId = melding.Id,
+            Error = $"{outcome}: the redrive lock was lost.",
+        };
 }
