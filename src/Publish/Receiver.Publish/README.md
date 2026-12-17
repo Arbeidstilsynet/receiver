@@ -210,7 +210,8 @@ Terms used below and in the API:
 - **Upgrading from 1.x:** on its first start, each consumer moves its pending meldinger that have
   been idle for `RetryAfterMilliseconds` to the DLQ with reason `migrated`, without consuming them.
   This happens once per consumer (tracked by the Valkey key
-  `{meldinger-receiver}:dlq-migrated:<ConsumerName>`). Review and redrive them with the endpoints below.
+  `{meldinger-receiver}:dlq-migrated:<ConsumerName>`, which is set only after a successful run, so a failed
+  run is repeated on the next start). Review and redrive them with the endpoints below.
 
 The `meldinger_consumer_pending_melding_count` gauge reports the number of dead letters (the name is
 kept for existing dashboards), so alert on it being above zero. The

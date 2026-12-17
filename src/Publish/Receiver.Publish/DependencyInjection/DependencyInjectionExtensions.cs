@@ -1,4 +1,5 @@
 using Arbeidstilsynet.Receiver.Implementation;
+using Arbeidstilsynet.Receiver.Implementation.Migrations;
 using Arbeidstilsynet.Receiver.Ports;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -69,6 +70,7 @@ public static class DependencyInjectionExtensions
         where T : class, IMeldingerConsumer
     {
         services.AddScoped<IMeldingerConsumer, T>();
+        services.AddScoped<IConsumerStartupMigration, LegacyPendingDeadLetterMigration>();
         services.AddHostedService<ReceiverListener>();
         services.AddMeldingerReceiver(valkeyConfiguration, meldingerReceiverApiConfiguration);
         return services;

@@ -9,7 +9,7 @@ namespace Arbeidstilsynet.Receiver.Implementation;
 internal class ValkeyConsumer : IValkeyConsumer
 {
     private readonly ILogger<ValkeyConsumer> _logger;
-    private const string DefaultConsumerName = "consumer_1";
+    internal const string DefaultConsumerName = "consumer_1";
     private const string StreamName = IConstants.Stream.StreamName;
     private const int ReclaimPageSize = 10;
     private const int PageSize = 1000;
@@ -101,64 +101,6 @@ internal class ValkeyConsumer : IValkeyConsumer
         var groupName = GetGroupName(consumerManifest);
         var db = await _valkeyConnection.GetDatabaseAsync();
         await MoveToDeadLetterQueue(db, groupName, deadLetters);
-    }
-
-    public async Task<int> MigrateLegacyPendingAsync(
-        ConsumerManifest consumerManifest,
-        TimeSpan minIdle
-    )
-    {
-        var groupName = GetGroupName(consumerManifest);
-        var db = await _valkeyConnection.GetDatabaseAsync();
-        await db.EnsureConsumerGroupExists(StreamName, groupName);
-
-        var migratedKey = IConstants.Stream.DeadLetterQueueMigratedKey(groupName);
-        var isFirstMigration = await ValkeyCommandTracing.Trace("SET", migratedKey, () =>
-            db.StringSetAsync(migratedKey, DateTime.UtcNow.ToString("O"), null, When.NotExists)
-        );
-        if (!isFirstMigration)
-        {
-            return 0;
-        }
-
-        var moved = 0;
-        ValkeyValue minId = "-";
-        while (true)
-        {
-            var page = await ValkeyCommandTracing.Trace("XPENDING", StreamName, () =>
-                db.StreamPendingMessagesAsync(
-                    StreamName,
-                    groupName,
-                    PageSize,
-                    ValkeyValue.Null,
-                    minId
-                )
-            );
-            // Recently delivered entries may still be in progress; they are left to the retry flow.
-            var idle = page.Where(p => p.IdleTimeInMilliseconds >= minIdle.TotalMilliseconds)
-                .ToList();
-            if (idle.Count > 0)
-            {
-                moved += await MoveLegacyPendingToDeadLetterQueue(
-                    db,
-                    consumerManifest,
-                    idle,
-                    minIdle
-                );
-            }
-            if (page.Length < PageSize)
-            {
-                break;
-            }
-            minId = StreamIds.Next(page[^1].MessageId.ToString());
-        }
-
-        _logger.LogInformation(
-            "Moved {Count} pending meldinger to the dead-letter queue of consumer {ConsumerName}",
-            moved,
-            groupName
-        );
-        return moved;
     }
 
     public async Task<Dictionary<MessageId, Melding>> GetDeadLettersAsync(
@@ -280,48 +222,6 @@ internal class ValkeyConsumer : IValkeyConsumer
         return matchedEntries;
     }
 
-    private async Task<int> MoveLegacyPendingToDeadLetterQueue(
-        IDatabase db,
-        ConsumerManifest consumerManifest,
-        List<StreamPendingMessageInfo> pending,
-        TimeSpan minIdle
-    )
-    {
-        var groupName = GetGroupName(consumerManifest);
-        // Claiming with the same min idle time skips entries that were redelivered in the meantime.
-        // Entries that no longer exist in the stream are removed from the pending list by the server.
-        var claimed = await ValkeyCommandTracing.Trace("XCLAIM", StreamName, () =>
-            db.StreamClaimAsync(
-                StreamName,
-                groupName,
-                DefaultConsumerName,
-                (long)minIdle.TotalMilliseconds,
-                pending.Select(p => p.MessageId).ToArray()
-            )
-        );
-        var entries = claimed.Where(e => !e.IsNull).ToList();
-        var deliveryCounts = pending.ToDictionary(
-            p => p.MessageId.ToString(),
-            p => (long)p.DeliveryCount
-        );
-        var payloads = entries.ToDictionary(e => e.Id.ToString(), e => e.GetPayload());
-        var matched = await FilterAndAcknowledgeUnusable(db, consumerManifest, entries);
-
-        var deadLetters = matched
-            .Keys.Select(id => new DeadLetter
-            {
-                OriginalId = id,
-                Payload = payloads[id]!,
-                Attempts = deliveryCounts[id],
-                Reason = DeadLetterReason.Migrated,
-                Error =
-                    "Moved from the pending entries list when upgrading to the dead-letter queue.",
-            })
-            .ToList();
-        await MoveToDeadLetterQueue(db, groupName, deadLetters);
-        return deadLetters.Count;
-    }
-
     private static async Task MoveToDeadLetterQueue(
         IDatabase db,
         string groupName,
@@ -400,7 +300,7 @@ internal class ValkeyConsumer : IValkeyConsumer
         }
     }
 
-    private static string GetGroupName(ConsumerManifest consumerManifest)
+    internal static string GetGroupName(ConsumerManifest consumerManifest)
     {
         if (string.IsNullOrWhiteSpace(consumerManifest.ConsumerName))
         {
@@ -417,7 +317,7 @@ internal class ValkeyConsumer : IValkeyConsumer
 /// <summary>
 /// Extensions for ValkeyConsumer
 /// </summary>
-file static class ValkeyConsumerExtensions
+internal static class ValkeyConsumerExtensions
 {
     /// <summary>
     /// Extracts and filters <see cref="Melding"/> objects from Redis stream entries.
@@ -434,7 +334,7 @@ file static class ValkeyConsumerExtensions
         this IEnumerable<StreamEntry> entries,
         ConsumerManifest consumerManifest,
         out List<MessageId> errors,
-        ILogger<ValkeyConsumer>? logger = null
+        ILogger? logger = null
     )
     {
         errors = [];
@@ -492,10 +392,7 @@ file static class ValkeyConsumerExtensions
     /// <param name="entry">The Redis stream entry containing the message data.</param>
     /// <param name="logger">Optional logger used to report deserialization errors.</param>
     /// <returns>The deserialized <see cref="Melding"/> object, or null if deserialization fails.</returns>
-    public static Melding? GetMelding(
-        this StreamEntry entry,
-        ILogger<ValkeyConsumer>? logger = null
-    )
+    public static Melding? GetMelding(this StreamEntry entry, ILogger? logger = null)
     {
         if (entry.GetPayload() is not { } meldingJson)
         {

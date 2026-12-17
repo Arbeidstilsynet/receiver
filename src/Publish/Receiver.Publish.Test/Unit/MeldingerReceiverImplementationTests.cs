@@ -243,63 +243,6 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(1);
     }
 
-    [Fact]
-    public async Task MigrateLegacyPending_WhenCalledTwice_MovesIdlePendingMessagesOnlyOnce()
-    {
-        //arrange
-        var consumerManifest = CreateManifest();
-        await CreateConsumerGroupAtStreamEnd(consumerManifest);
-        var melding = CreateMelding(consumerManifest);
-        var messageId = await AddMelding(melding);
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
-        await Task.Delay(20, TestContext.Current.CancellationToken);
-        //act
-        var firstRun = await _valkeyConsumer.MigrateLegacyPendingAsync(
-            consumerManifest,
-            TimeSpan.FromMilliseconds(10)
-        );
-        await AddMelding(CreateMelding(consumerManifest));
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
-        await Task.Delay(20, TestContext.Current.CancellationToken);
-        var secondRun = await _valkeyConsumer.MigrateLegacyPendingAsync(
-            consumerManifest,
-            TimeSpan.FromMilliseconds(10)
-        );
-        //assert
-        firstRun.ShouldBe(1);
-        secondRun.ShouldBe(0);
-        (await GetPendingEntryCount(consumerManifest)).ShouldBe(1);
-        var deadLetters = await _valkeyConsumer.GetDeadLettersAsync(consumerManifest);
-        deadLetters.Values.Single().ShouldBeEquivalentTo(melding);
-        var entry = (
-            await _testDatabase.StreamRangeAsync(
-                IConstants.Stream.DeadLetterQueueName(consumerManifest.ConsumerName)
-            )
-        ).Single();
-        entry[DeadLetterFields.OriginalId].ToString().ShouldBe(messageId);
-        entry[DeadLetterFields.Attempts].ToString().ShouldBe("1");
-        entry[DeadLetterFields.Reason].ToString().ShouldBe(DeadLetterReason.Migrated);
-    }
-
-    [Fact]
-    public async Task MigrateLegacyPending_WhenPendingMessagesAreNotIdle_LeavesThemPending()
-    {
-        //arrange
-        var consumerManifest = CreateManifest();
-        await CreateConsumerGroupAtStreamEnd(consumerManifest);
-        await AddMelding(CreateMelding(consumerManifest));
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
-        //act
-        var moved = await _valkeyConsumer.MigrateLegacyPendingAsync(
-            consumerManifest,
-            TimeSpan.FromMinutes(1)
-        );
-        //assert
-        moved.ShouldBe(0);
-        (await GetPendingEntryCount(consumerManifest)).ShouldBe(1);
-        (await _valkeyConsumer.CountDeadLettersAsync(consumerManifest)).ShouldBe(0);
-    }
-
     [Theory]
     [InlineData(11, false)]
     [InlineData(1001, false)]

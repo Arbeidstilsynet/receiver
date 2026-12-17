@@ -41,14 +41,6 @@ internal interface IValkeyConsumer
     );
 
     /// <summary>
-    /// One-time upgrade from 1.x, where pending meldinger acted as the dead-letter queue: moves pending meldinger
-    /// that have been idle for at least <paramref name="minIdle"/> to the dead-letter queue. Does nothing after
-    /// the first run for the consumer.
-    /// </summary>
-    /// <returns>The number of moved meldinger.</returns>
-    Task<int> MigrateLegacyPendingAsync(ConsumerManifest consumerManifest, TimeSpan minIdle);
-
-    /// <summary>
     /// Gets all dead letters of the consumer.
     /// </summary>
     /// <param name="consumerManifest">The consumer manifest identifying the consumer.</param>

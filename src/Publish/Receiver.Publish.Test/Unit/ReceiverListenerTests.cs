@@ -1,8 +1,10 @@
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
 using Arbeidstilsynet.Receiver.Implementation;
+using Arbeidstilsynet.Receiver.Implementation.Migrations;
 using Arbeidstilsynet.Receiver.Ports;
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using Shouldly;
 using Valkey.Glide;
 
@@ -123,6 +125,45 @@ public class ReceiverListenerTests
         await valkey.DidNotReceive().ReadNewAsync(Arg.Any<ConsumerManifest>());
     }
 
+    [Fact]
+    public async Task ExecuteAsync_WhenStartupMigrationFails_StillConsumes()
+    {
+        //arrange
+        var valkey = Substitute.For<IValkeyConsumer>();
+        var startedListening = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        valkey
+            .ReadNewAsync(Arg.Any<ConsumerManifest>())
+            .Returns(_ =>
+            {
+                startedListening.TrySetResult();
+                return new Dictionary<string, Melding>();
+            });
+        var migration = Substitute.For<IConsumerStartupMigration>();
+        migration
+            .RunAsync(default!, default!)
+            .ThrowsAsyncForAnyArgs(new InvalidOperationException("migration failed"));
+        using var provider = CreateServiceProvider(
+            () => Substitute.For<IConnectionMultiplexer>(),
+            valkey,
+            migration
+        );
+        var listener = CreateListener(provider);
+
+        //act
+        await listener.StartAsync(TestContext.Current.CancellationToken);
+        await startedListening.Task.WaitAsync(
+            TimeSpan.FromSeconds(10),
+            TestContext.Current.CancellationToken
+        );
+        await listener.StopAsync(TestContext.Current.CancellationToken);
+
+        //assert
+        await migration.ReceivedWithAnyArgs(1).RunAsync(default!, default!);
+        listener.ExecuteTask!.IsFaulted.ShouldBeFalse();
+    }
+
     private static ReceiverListener CreateListener(ServiceProvider provider) =>
         new(
             provider.GetRequiredService<IServiceScopeFactory>(),
@@ -135,7 +176,8 @@ public class ReceiverListenerTests
 
     private static ServiceProvider CreateServiceProvider(
         Func<IConnectionMultiplexer> connect,
-        IValkeyConsumer valkey
+        IValkeyConsumer valkey,
+        IConsumerStartupMigration? migration = null
     )
     {
         var consumer = Substitute.For<IMeldingerConsumer>();
@@ -169,6 +211,10 @@ public class ReceiverListenerTests
         services.AddScoped(_ => valkey);
         services.AddScoped(_ => consumer);
         services.AddScoped(_ => Substitute.For<IMeldingerClient>());
+        if (migration is not null)
+        {
+            services.AddScoped(_ => migration);
+        }
         return services.BuildServiceProvider();
     }
 }

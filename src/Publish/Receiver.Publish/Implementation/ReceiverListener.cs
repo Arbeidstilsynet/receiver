@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 using System.Text.Json;
 using System.Threading.Channels;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
+using Arbeidstilsynet.Receiver.Implementation.Migrations;
 using Arbeidstilsynet.Receiver.Ports;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -61,21 +62,7 @@ internal class ReceiverListener(
         var (valkey, channel) = connection.Value;
         var retryPolicy = RetryPolicy.From(consumer);
 
-        try
-        {
-            await valkey.MigrateLegacyPendingAsync(
-                consumer.ConsumerManifest,
-                retryPolicy.RetryAfter
-            );
-        }
-        catch (Exception e)
-        {
-            logger.LogError(
-                e,
-                "Could not move the pending meldinger of consumer {ConsumerName} to its dead-letter queue. They are retried instead.",
-                consumer.ConsumerManifest.ConsumerName
-            );
-        }
+        await RunStartupMigrations(scope.ServiceProvider, consumer, retryPolicy, logger);
 
         var _ = apiMeters._meter.CreateObservableUpDownCounter(
             "meldinger_consumer_pending_melding_count",
@@ -159,6 +146,31 @@ internal class ReceiverListener(
         }
 
         channel.Writer.Complete();
+    }
+
+    private static async Task RunStartupMigrations(
+        IServiceProvider serviceProvider,
+        IMeldingerConsumer consumer,
+        RetryPolicy retryPolicy,
+        ILogger<ReceiverListener> logger
+    )
+    {
+        foreach (var migration in serviceProvider.GetServices<IConsumerStartupMigration>())
+        {
+            try
+            {
+                await migration.RunAsync(consumer.ConsumerManifest, retryPolicy);
+            }
+            catch (Exception e)
+            {
+                logger.LogError(
+                    e,
+                    "Startup migration {Migration} failed for consumer {ConsumerName}. It is retried on the next start.",
+                    migration.GetType().Name,
+                    consumer.ConsumerManifest.ConsumerName
+                );
+            }
+        }
     }
 
     public static void CheckIfConsumerManifestIsValid(ConsumerManifest consumerManifest)
