@@ -40,13 +40,13 @@ public class LegacyPendingDeadLetterMigrationTests : TestBed<MeldingerReceiverFi
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         var melding = CreateMelding(consumerManifest);
         var messageId = await AddMelding(melding);
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest, 10);
         await Task.Delay(20, TestContext.Current.CancellationToken);
         var migration = CreateMigration(_valkeyConsumer);
         //act
         await migration.RunAsync(consumerManifest, ShortRetryPolicy);
         await AddMelding(CreateMelding(consumerManifest));
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest, 10);
         await Task.Delay(20, TestContext.Current.CancellationToken);
         await migration.RunAsync(consumerManifest, ShortRetryPolicy);
         //assert
@@ -70,7 +70,7 @@ public class LegacyPendingDeadLetterMigrationTests : TestBed<MeldingerReceiverFi
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding(consumerManifest));
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest, 10);
         //act
         await CreateMigration(_valkeyConsumer)
             .RunAsync(consumerManifest, new RetryPolicy(3, TimeSpan.FromMinutes(1)));
@@ -86,7 +86,7 @@ public class LegacyPendingDeadLetterMigrationTests : TestBed<MeldingerReceiverFi
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding(consumerManifest));
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest, 10);
         await Task.Delay(20, TestContext.Current.CancellationToken);
         var failingValkeyConsumer = Substitute.For<IValkeyConsumer>();
         failingValkeyConsumer

@@ -206,7 +206,9 @@ Terms used below and in the API:
   are not moved to the DLQ.
 - **`ConsumeMelding` must finish within `RetryAfterMilliseconds`.** All replicas of a consumer share
   one Valkey consumer, so a melding that is still being processed after `RetryAfterMilliseconds` can
-  be claimed and processed again by another replica.
+  be claimed and processed again by another replica. The listener reads and claims at most
+  `MaxConcurrency` meldinger at a time and acknowledges each one as soon as it completes, so this
+  limit applies per melding, not per batch.
 - **Upgrading from 1.x:** on its first start, each consumer moves its pending meldinger that have
   been idle for `RetryAfterMilliseconds` to the DLQ with reason `migrated`, without consuming them.
   This happens once per consumer (tracked by the Valkey key

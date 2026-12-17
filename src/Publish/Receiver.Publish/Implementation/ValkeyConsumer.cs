@@ -11,7 +11,6 @@ internal class ValkeyConsumer : IValkeyConsumer
     private readonly ILogger<ValkeyConsumer> _logger;
     internal const string DefaultConsumerName = "consumer_1";
     private const string StreamName = IConstants.Stream.StreamName;
-    private const int ReclaimPageSize = 10;
     private const int PageSize = 1000;
     private readonly ValkeyConnection _valkeyConnection;
 
@@ -21,9 +20,7 @@ internal class ValkeyConsumer : IValkeyConsumer
         _valkeyConnection = valkeyConnection;
     }
 
-    public async Task<Dictionary<MessageId, Melding>> ReadNewAsync(
-        ConsumerManifest consumerManifest
-    )
+    public async Task<ReadBatch> ReadNewAsync(ConsumerManifest consumerManifest, int count)
     {
         var groupName = GetGroupName(consumerManifest);
         var db = await _valkeyConnection.GetDatabaseAsync();
@@ -36,17 +33,22 @@ internal class ValkeyConsumer : IValkeyConsumer
                 groupName: groupName,
                 consumerName: DefaultConsumerName,
                 position: StreamPosition.UndeliveredMessages,
-                count: 10
+                count: count
             )
         );
 
-        return await FilterAndAcknowledgeUnusable(db, consumerManifest, results);
+        return new()
+        {
+            Messages = await FilterAndAcknowledgeUnusable(db, consumerManifest, results),
+            HasMore = results.Length >= count,
+        };
     }
 
     public async Task<RetryBatch> ClaimRetriesAsync(
         ConsumerManifest consumerManifest,
         TimeSpan minIdle,
-        MessageId cursor
+        MessageId cursor,
+        int count
     )
     {
         var groupName = GetGroupName(consumerManifest);
@@ -59,7 +61,7 @@ internal class ValkeyConsumer : IValkeyConsumer
                 DefaultConsumerName,
                 (long)minIdle.TotalMilliseconds,
                 cursor,
-                ReclaimPageSize
+                count
             )
         );
 

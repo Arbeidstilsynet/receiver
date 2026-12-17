@@ -10,25 +10,29 @@ namespace Arbeidstilsynet.Receiver.Ports;
 internal interface IValkeyConsumer
 {
     /// <summary>
-    /// Reads new meldinger from the main stream for the consumer group, creating the group if needed.
-    /// Read meldinger stay pending until they are acknowledged or moved to the dead-letter queue.
+    /// Reads up to <paramref name="count"/> new meldinger from the main stream for the consumer group, creating the
+    /// group if needed. Read meldinger stay pending until they are acknowledged or moved to the dead-letter queue,
+    /// so read only as many as can be processed right away.
+    /// Unparseable and non-matching entries are acknowledged instead of returned.
     /// </summary>
     /// <param name="consumerManifest">The consumer manifest. Used both for filtering messages and to create a consumer group.</param>
-    /// <returns>A dictionary mapping main stream message IDs to new <see cref="Melding"/> objects.</returns>
-    Task<Dictionary<MessageId, Melding>> ReadNewAsync(ConsumerManifest consumerManifest);
+    /// <param name="count">The maximum number of stream entries to read.</param>
+    Task<ReadBatch> ReadNewAsync(ConsumerManifest consumerManifest, int count);
 
     /// <summary>
-    /// Claims up to one page of pending meldinger that have been idle for at least <paramref name="minIdle"/>
-    /// (failed or abandoned attempts), so they can be retried.
+    /// Claims up to <paramref name="count"/> pending meldinger that have been idle for at least
+    /// <paramref name="minIdle"/> (failed or abandoned attempts), so they can be retried.
     /// Unparseable and non-matching entries are acknowledged instead of returned.
     /// </summary>
     /// <param name="consumerManifest">The consumer manifest.</param>
     /// <param name="minIdle">The minimum idle time of an entry before it is claimed.</param>
     /// <param name="cursor">The <see cref="RetryBatch.NextCursor"/> of the previous call, or <c>0-0</c> to start over.</param>
+    /// <param name="count">The maximum number of entries to claim.</param>
     Task<RetryBatch> ClaimRetriesAsync(
         ConsumerManifest consumerManifest,
         TimeSpan minIdle,
-        MessageId cursor
+        MessageId cursor,
+        int count
     );
 
     /// <summary>

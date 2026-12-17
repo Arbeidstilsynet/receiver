@@ -69,14 +69,14 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             }
         );
         //act
-        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        var result = (await _valkeyConsumer.ReadNewAsync(consumerManifest, 10)).Messages;
         //assert
         result.ShouldNotBeEmpty();
         result.Values.First().ShouldBeEquivalentTo(testDto);
 
-        var resultAfterNotificationWasAlreadyRetrieved = await _valkeyConsumer.ReadNewAsync(
-            consumerManifest
-        );
+        var resultAfterNotificationWasAlreadyRetrieved = (
+            await _valkeyConsumer.ReadNewAsync(consumerManifest, 10)
+        ).Messages;
         resultAfterNotificationWasAlreadyRetrieved.ShouldBeEmpty();
     }
 
@@ -88,7 +88,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding("non-existing-app-id"));
         //act
-        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        var result = (await _valkeyConsumer.ReadNewAsync(consumerManifest, 10)).Messages;
         //assert
         result.ShouldBeEmpty();
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(0);
@@ -105,7 +105,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             [new(IConstants.Stream.MessageKey, "not json")]
         );
         //act
-        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        var result = (await _valkeyConsumer.ReadNewAsync(consumerManifest, 10)).Messages;
         //assert
         result.ShouldBeEmpty();
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(0);
@@ -120,7 +120,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding(consumerManifest));
         //act
-        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        var result = (await _valkeyConsumer.ReadNewAsync(consumerManifest, 10)).Messages;
         result.Count.ShouldBe(1);
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(1);
         await _valkeyConsumer.AcknowledgeMessageAsync(consumerManifest, result.Keys.First());
@@ -136,7 +136,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding(consumerManifest));
-        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        var result = (await _valkeyConsumer.ReadNewAsync(consumerManifest, 10)).Messages;
         //act
         var ackCount = await _valkeyConsumer.AcknowledgeMessageAsync(
             consumerManifest,
@@ -167,7 +167,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         var melding = CreateMelding(consumerManifest);
         var messageId = await AddMelding(melding);
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest, 10);
         //act
         await _valkeyConsumer.MoveToDeadLetterQueueAsync(
             consumerManifest,
@@ -209,13 +209,14 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         var melding = CreateMelding(consumerManifest);
         var messageId = await AddMelding(melding);
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest, 10);
         await Task.Delay(20, TestContext.Current.CancellationToken);
         //act
         var result = await _valkeyConsumer.ClaimRetriesAsync(
             consumerManifest,
             TimeSpan.FromMilliseconds(10),
-            StreamIds.Start
+            StreamIds.Start,
+            10
         );
         //assert
         result.Messages.Keys.ShouldBe([messageId]);
@@ -231,12 +232,13 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding(consumerManifest));
-        await _valkeyConsumer.ReadNewAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest, 10);
         //act
         var result = await _valkeyConsumer.ClaimRetriesAsync(
             consumerManifest,
             TimeSpan.FromMinutes(1),
-            StreamIds.Start
+            StreamIds.Start,
+            10
         );
         //assert
         result.Messages.ShouldBeEmpty();
@@ -391,6 +393,41 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             .ShouldBeEquivalentTo(melding);
     }
 
+    [Fact]
+    public async Task ProcessNewAndRetries_AcknowledgesEachMeldingBeforeReadingTheNext()
+    {
+        //arrange
+        var manifest = CreateManifest();
+        await CreateConsumerGroupAtStreamEnd(manifest);
+        await AddMelding(CreateMelding("other-consumers-app"));
+        var meldinger = new[] { CreateMelding(manifest), CreateMelding(manifest) };
+        foreach (var melding in meldinger)
+        {
+            await AddMelding(melding);
+        }
+        var pendingWhileConsuming = new List<long>();
+        var consumer = Substitute.For<IMeldingerConsumer>();
+        consumer.ConsumerManifest.Returns(manifest);
+        consumer
+            .ConsumeMelding(Arg.Any<Melding>())
+            .Returns(async _ => pendingWhileConsuming.Add(await GetPendingEntryCount(manifest)));
+        var client = Substitute.For<IMeldingerClient>();
+        foreach (var melding in meldinger)
+        {
+            client.GetMelding(melding.Id).Returns(melding);
+        }
+        using var services = new ServiceCollection()
+            .AddMetrics()
+            .AddSingleton<ApiMeters>()
+            .AddScoped<IMeldingerClient>(_ => client)
+            .BuildServiceProvider();
+        //act
+        await ReadFromStream(consumer, services, new(3, TimeSpan.FromMinutes(1)));
+        //assert
+        pendingWhileConsuming.ShouldBe([1, 1]);
+        (await GetPendingEntryCount(manifest)).ShouldBe(0);
+    }
+
     private Task ReadFromStream(
         IMeldingerConsumer consumer,
         ServiceProvider services,
@@ -402,7 +439,8 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             _valkeyConsumer,
             settings,
             services.GetRequiredService<ApiMeters>(),
-            NullLogger<ReceiverListener>.Instance
+            NullLogger<ReceiverListener>.Instance,
+            CancellationToken.None
         );
 
     private static (IMeldingerConsumer, ServiceProvider) CreateFailingConsumer(

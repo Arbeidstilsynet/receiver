@@ -76,11 +76,11 @@ public class ReceiverListenerTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         valkey
-            .ReadNewAsync(Arg.Any<ConsumerManifest>())
+            .ReadNewAsync(Arg.Any<ConsumerManifest>(), Arg.Any<int>())
             .Returns(_ =>
             {
                 startedListening.TrySetResult();
-                return new Dictionary<string, Melding>();
+                return new ReadBatch { Messages = [], HasMore = false };
             });
         using var provider = CreateServiceProvider(
             () =>
@@ -122,7 +122,7 @@ public class ReceiverListenerTests
 
         //assert
         listener.ExecuteTask!.IsCompletedSuccessfully.ShouldBeTrue();
-        await valkey.DidNotReceive().ReadNewAsync(Arg.Any<ConsumerManifest>());
+        await valkey.DidNotReceive().ReadNewAsync(Arg.Any<ConsumerManifest>(), Arg.Any<int>());
     }
 
     [Fact]
@@ -134,11 +134,11 @@ public class ReceiverListenerTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         valkey
-            .ReadNewAsync(Arg.Any<ConsumerManifest>())
+            .ReadNewAsync(Arg.Any<ConsumerManifest>(), Arg.Any<int>())
             .Returns(_ =>
             {
                 startedListening.TrySetResult();
-                return new Dictionary<string, Melding>();
+                return new ReadBatch { Messages = [], HasMore = false };
             });
         var migration = Substitute.For<IConsumerStartupMigration>();
         migration
@@ -193,7 +193,12 @@ public class ReceiverListenerTests
         );
 
         valkey
-            .ClaimRetriesAsync(Arg.Any<ConsumerManifest>(), Arg.Any<TimeSpan>(), Arg.Any<string>())
+            .ClaimRetriesAsync(
+                Arg.Any<ConsumerManifest>(),
+                Arg.Any<TimeSpan>(),
+                Arg.Any<string>(),
+                Arg.Any<int>()
+            )
             .Returns(
                 new RetryBatch
                 {
