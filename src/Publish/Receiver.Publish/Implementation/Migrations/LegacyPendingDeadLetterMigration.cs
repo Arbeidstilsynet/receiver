@@ -93,7 +93,7 @@ internal class LegacyPendingDeadLetterMigration(
             db.StreamClaimAsync(
                 StreamName,
                 ValkeyConsumer.GetGroupName(consumerManifest),
-                ValkeyConsumer.DefaultConsumerName,
+                valkeyConsumer.ConsumerName,
                 (long)minIdle.TotalMilliseconds,
                 pending.Select(p => p.MessageId).ToArray()
             )
@@ -126,7 +126,7 @@ internal class LegacyPendingDeadLetterMigration(
                     "Moved from the pending entries list when upgrading to the dead-letter queue.",
             })
             .ToList();
-        await valkeyConsumer.MoveToDeadLetterQueueAsync(consumerManifest, deadLetters);
-        return deadLetters.Count;
+        var moved = await valkeyConsumer.MoveToDeadLetterQueueAsync(consumerManifest, deadLetters);
+        return moved.Count;
     }
 }

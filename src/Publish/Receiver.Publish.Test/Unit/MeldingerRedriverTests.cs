@@ -31,6 +31,9 @@ public class MeldingerRedriverTests : IDisposable
         _consumer.ConsumerManifest.Returns(_manifest);
         _valkey.GetDeadLettersAsync(_manifest).Returns(_ => new(_deadLetters));
         _valkey
+            .TryAcquireRedriveLockAsync(_manifest, Arg.Any<string>(), Arg.Any<TimeSpan>())
+            .Returns(true);
+        _valkey
             .DeleteDeadLettersAsync(_manifest, Arg.Any<IEnumerable<string>>())
             .Returns(call =>
             {

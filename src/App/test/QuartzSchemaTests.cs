@@ -45,6 +45,7 @@ public class QuartzSchemaTests(PostgresDbDemoFixture postgres)
         {
             await new DatabaseMigrationService(
                 db,
+                new PostgresAdvisoryLock(db, NullLogger<PostgresAdvisoryLock>.Instance),
                 NullLogger<DatabaseMigrationService>.Instance
             ).RunMigrations();
         }

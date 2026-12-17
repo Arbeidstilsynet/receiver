@@ -17,7 +17,7 @@ partial class InfrastructureAdaptersDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261215121549_MoveToQuartzEntityFrameworkCore";
+    public override string LastMigrationId => "20261217143136_UniqueConsumerName";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -193,7 +193,8 @@ partial class InfrastructureAdaptersDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
-                b.HasIndex("ConsumerName");
+                b.HasIndex("ConsumerName")
+                    .IsUnique();
 
                 b.ToTable("registered_subscriptions", "public");
             });

@@ -30,6 +30,7 @@ public class SubscriptionServiceTests
             _altinnRegistrationService,
             _subscriptionRepository,
             _consumerGroupService,
+            Substitute.For<IDistributedLock>(),
             Options.Create(_domainConfiguration),
             NullLogger<SubscriptionService>.Instance
         );

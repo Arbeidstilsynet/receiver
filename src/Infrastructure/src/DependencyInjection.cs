@@ -113,6 +113,7 @@ public static class DependencyInjection
         services.AddScoped<IAltinnRecoveryService, AltinnRecoveryService>();
         services.AddScoped<ISubscriptionsRepository, SubscriptionsRepository>();
         services.AddScoped<IDatabaseMigrationService, DatabaseMigrationService>();
+        services.AddScoped<IDistributedLock, PostgresAdvisoryLock>();
         services.AddScoped<IPostMeldingPersistedAction, AltinnCompletionAction>();
         services.AddScoped<IPostMeldingPersistedAction, NotificationTriggerAction>();
         services.AddSingleton(Options.Create(infrastructureConfiguration));

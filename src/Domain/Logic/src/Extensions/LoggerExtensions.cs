@@ -32,4 +32,25 @@ internal static class LoggerExtensions
             unsafeDocuments
         );
     }
+
+    public static void LogMeldingPersistedConcurrently(this ILogger logger, Guid meldingId)
+    {
+        logger.LogInformation(
+            "Melding {MeldingId} was persisted concurrently by another request; returning the persisted melding.",
+            meldingId
+        );
+    }
+
+    public static void LogOrphanedDocumentNotDeleted(
+        this ILogger logger,
+        string internalDocumentReference,
+        Exception exception
+    )
+    {
+        logger.LogWarning(
+            exception,
+            "Could not delete the orphaned document {InternalDocumentReference}",
+            internalDocumentReference
+        );
+    }
 }

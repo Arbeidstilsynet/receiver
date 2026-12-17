@@ -9,7 +9,16 @@ namespace Arbeidstilsynet.Receiver.Implementation;
 internal class ValkeyConsumer : IValkeyConsumer
 {
     private readonly ILogger<ValkeyConsumer> _logger;
-    internal const string DefaultConsumerName = "consumer_1";
+
+    /// <summary>
+    /// The consumer name of this process within the consumer group. Every replica uses its own name, so pending
+    /// entries show which replica is processing them. The pod name is unique and stays the same across container
+    /// restarts; the process ID separates several processes on one machine (e.g. local development).
+    /// </summary>
+    internal static readonly string InstanceConsumerName =
+        $"{Environment.MachineName}-{Environment.ProcessId}";
+
+    public string ConsumerName { get; init; } = InstanceConsumerName;
     private const string StreamName = IConstants.Stream.StreamName;
     private const int PageSize = 1000;
     private readonly ValkeyConnection _valkeyConnection;
@@ -31,7 +40,7 @@ internal class ValkeyConsumer : IValkeyConsumer
             db.StreamReadGroupAsync(
                 key: StreamName,
                 groupName: groupName,
-                consumerName: DefaultConsumerName,
+                consumerName: ConsumerName,
                 position: StreamPosition.UndeliveredMessages,
                 count: count
             )
@@ -58,7 +67,7 @@ internal class ValkeyConsumer : IValkeyConsumer
             db.StreamAutoClaimAsync(
                 StreamName,
                 groupName,
-                DefaultConsumerName,
+                ConsumerName,
                 (long)minIdle.TotalMilliseconds,
                 cursor,
                 count
@@ -95,14 +104,131 @@ internal class ValkeyConsumer : IValkeyConsumer
         };
     }
 
-    public async Task MoveToDeadLetterQueueAsync(
+    public async Task<IReadOnlyList<DeadLetter>> MoveToDeadLetterQueueAsync(
         ConsumerManifest consumerManifest,
         IReadOnlyCollection<DeadLetter> deadLetters
     )
     {
+        if (deadLetters.Count == 0)
+        {
+            return [];
+        }
         var groupName = GetGroupName(consumerManifest);
         var db = await _valkeyConnection.GetDatabaseAsync();
-        await MoveToDeadLetterQueue(db, groupName, deadLetters);
+
+        // Another replica may have claimed an entry meanwhile (e.g. after missed lease renewals) and might process
+        // it successfully, so only move the entries this consumer still owns.
+        var owned = await GetOwnedPendingIds(db, groupName, deadLetters.Select(d => d.OriginalId));
+        var ownedDeadLetters = deadLetters.Where(d => owned.Contains(d.OriginalId)).ToList();
+        if (ownedDeadLetters.Count < deadLetters.Count)
+        {
+            _logger.LogWarning(
+                "Did not move [{MessageIds}] to the dead-letter queue of {ConsumerName}, since they were acknowledged or claimed by another consumer meanwhile.",
+                string.Join(", ", deadLetters.Select(d => d.OriginalId).Except(owned)),
+                groupName
+            );
+        }
+        await MoveToDeadLetterQueue(db, groupName, ownedDeadLetters);
+        return ownedDeadLetters;
+    }
+
+    public async Task<IReadOnlySet<MessageId>> RenewLeasesAsync(
+        ConsumerManifest consumerManifest,
+        IReadOnlyCollection<MessageId> messageIds
+    )
+    {
+        if (messageIds.Count == 0)
+        {
+            return new HashSet<MessageId>();
+        }
+        var groupName = GetGroupName(consumerManifest);
+        var db = await _valkeyConnection.GetDatabaseAsync();
+        var owned = await GetOwnedPendingIds(db, groupName, messageIds);
+        if (owned.Count == 0)
+        {
+            return owned;
+        }
+
+        // XCLAIM with JUSTID resets the idle time without counting another delivery attempt, so XAUTOCLAIM in
+        // other replicas doesn't take over entries that are still being processed.
+        var renewed = await ValkeyCommandTracing.Trace("XCLAIM", StreamName, () =>
+            db.StreamClaimIdsOnlyAsync(
+                StreamName,
+                groupName,
+                ConsumerName,
+                0,
+                owned.Select(id => (ValkeyValue)id).ToArray()
+            )
+        );
+        return renewed.Select(id => id.ToString()).ToHashSet();
+    }
+
+    public async Task<IReadOnlyList<string>> DeleteStaleConsumersAsync(
+        ConsumerManifest consumerManifest,
+        TimeSpan minIdle
+    )
+    {
+        var groupName = GetGroupName(consumerManifest);
+        var db = await _valkeyConnection.GetDatabaseAsync();
+        var consumers = await ValkeyCommandTracing.Trace("XINFO CONSUMERS", StreamName, () =>
+            db.StreamConsumerInfoAsync(StreamName, groupName)
+        );
+
+        // Consumers with pending entries are kept until other replicas have claimed their entries: deleting a
+        // consumer also deletes its pending entries, which would then never be retried.
+        var stale = consumers
+            .Where(c =>
+                c.Name != ConsumerName
+                && c.PendingMessageCount == 0
+                && c.IdleTimeInMilliseconds > minIdle.TotalMilliseconds
+            )
+            .Select(c => c.Name)
+            .ToList();
+        foreach (var consumerName in stale)
+        {
+            await ValkeyCommandTracing.Trace("XGROUP DELCONSUMER", StreamName, () =>
+                db.StreamDeleteConsumerAsync(StreamName, groupName, consumerName)
+            );
+        }
+        return stale;
+    }
+
+    public async Task<bool> TryAcquireRedriveLockAsync(
+        ConsumerManifest consumerManifest,
+        string token,
+        TimeSpan expiry
+    )
+    {
+        var key = IConstants.Stream.RedriveLockKey(GetGroupName(consumerManifest));
+        var db = await _valkeyConnection.GetDatabaseAsync();
+        return await ValkeyCommandTracing.Trace("SET", key, () =>
+            db.StringSetAsync(key, token, expiry, When.NotExists)
+        );
+    }
+
+    public async Task<bool> RenewRedriveLockAsync(
+        ConsumerManifest consumerManifest,
+        string token,
+        TimeSpan expiry
+    )
+    {
+        var key = IConstants.Stream.RedriveLockKey(GetGroupName(consumerManifest));
+        var db = await _valkeyConnection.GetDatabaseAsync();
+        var transaction = db.CreateTransaction();
+        transaction.AddCondition(Condition.StringEqual(key, token));
+        _ = transaction.KeyExpireAsync(key, expiry);
+        return await ValkeyCommandTracing.Trace("MULTI", key, () => transaction.ExecuteAsync());
+    }
+
+    public async Task ReleaseRedriveLockAsync(ConsumerManifest consumerManifest, string token)
+    {
+        var key = IConstants.Stream.RedriveLockKey(GetGroupName(consumerManifest));
+        var db = await _valkeyConnection.GetDatabaseAsync();
+        // Only delete the lock if it is still ours; it may have expired and been taken by another redrive.
+        var transaction = db.CreateTransaction();
+        transaction.AddCondition(Condition.StringEqual(key, token));
+        _ = transaction.KeyDeleteAsync(key);
+        await ValkeyCommandTracing.Trace("MULTI", key, () => transaction.ExecuteAsync());
     }
 
     public async Task<Dictionary<MessageId, Melding>> GetDeadLettersAsync(
@@ -297,6 +423,52 @@ internal class ValkeyConsumer : IValkeyConsumer
             if (page.Length < PageSize || counts.Count == wanted.Count)
             {
                 return counts;
+            }
+            minId = StreamIds.Next(page[^1].MessageId.ToString());
+        }
+    }
+
+    /// <summary>
+    /// Returns the given IDs that are pending and owned by this consumer.
+    /// </summary>
+    private async Task<HashSet<MessageId>> GetOwnedPendingIds(
+        IDatabase db,
+        string groupName,
+        IEnumerable<MessageId> messageIds
+    )
+    {
+        var wanted = messageIds.ToHashSet();
+        var owned = new HashSet<MessageId>();
+        if (wanted.Count == 0)
+        {
+            return owned;
+        }
+        var sorted = wanted.OrderBy(StreamIds.Parse).ToList();
+        ValkeyValue minId = sorted[0];
+        ValkeyValue maxId = sorted[^1];
+        while (true)
+        {
+            var page = await ValkeyCommandTracing.Trace("XPENDING", StreamName, () =>
+                db.StreamPendingMessagesAsync(
+                    StreamName,
+                    groupName,
+                    PageSize,
+                    ConsumerName,
+                    minId,
+                    maxId
+                )
+            );
+            foreach (var info in page)
+            {
+                var id = info.MessageId.ToString();
+                if (wanted.Contains(id))
+                {
+                    owned.Add(id);
+                }
+            }
+            if (page.Length < PageSize || owned.Count == wanted.Count)
+            {
+                return owned;
             }
             minId = StreamIds.Next(page[^1].MessageId.ToString());
         }

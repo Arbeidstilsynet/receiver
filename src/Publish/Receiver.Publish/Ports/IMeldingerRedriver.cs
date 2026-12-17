@@ -22,6 +22,7 @@ public interface IMeldingerRedriver
     /// Successfully consumed dead letters are deleted; failed ones stay in the dead-letter queue.
     /// </summary>
     /// <returns>A redrive result which summarizes the operation.</returns>
+    /// <exception cref="Arbeidstilsynet.Receiver.Model.RedriveInProgressException">Another redrive of the consumer is running.</exception>
     Task<RedriveResult> RedriveDeadLetters();
 
     /// <summary>
@@ -30,6 +31,7 @@ public interface IMeldingerRedriver
     /// </summary>
     /// <param name="deadLetterIds">Dead-letter IDs returned by <see cref="GetDeadLetters"/>.</param>
     /// <returns>A redrive result which summarizes the selected dead letters.</returns>
+    /// <exception cref="Arbeidstilsynet.Receiver.Model.RedriveInProgressException">Another redrive of the consumer is running.</exception>
     Task<RedriveResult> RedriveDeadLetters(IReadOnlyCollection<string> deadLetterIds);
 
     /// <summary>

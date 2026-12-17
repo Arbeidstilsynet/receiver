@@ -68,7 +68,45 @@ Rename runbook:
 2. Call the rename endpoint (or `IMeldingerClient.RenameConsumer`).
 3. Deploy the app with the new consumer name.
 
-There is no locking: a still-running old app re-registers itself through `POST /subscriptions`
-and recreates the old group. The copy keeps the delivered position, but delivery counts of pending
+Subscription changes are serialized (see below), but a still-running old app re-registers itself through
+`POST /subscriptions` after the rename and recreates the old group. The copy keeps the delivered position, but delivery counts of pending
 messages are reset, and pending entries that were already removed from the stream are lost.
 These operations rely on cluster network access restrictions, not endpoint authentication.
+
+## Running multiple replicas
+
+Both the receiver and consuming apps can run with several replicas.
+
+Receiver:
+
+- **Subscription changes** (`POST /subscriptions`, delete, rename, retrigger Altinn validation) take one global
+  Postgres advisory lock (`receiver:subscriptions`), so replicas of a consumer that register at the same time
+  don't create duplicate registrations or Altinn subscriptions. `registered_subscriptions.ConsumerName` has a
+  unique index.
+- **Database migrations** run on startup under an advisory lock (`receiver:migrations`), because concurrent
+  EF Core migrations are not safe.
+- **Melding processing** can run for the same melding on several replicas (Altinn webhook, recovery job,
+  `/altinn/process`). Inserting a melding takes a transaction-scoped advisory lock on its ID. The replica that
+  loses the race returns the stored melding, removes the files it uploaded that are not part of it, and skips
+  the post actions (such as the stream notification), which the winner runs.
+- The Quartz recovery job runs clustered, on one replica per firing.
+
+`Arbeidstilsynet.Receiver` client:
+
+- All replicas of a consumer share its consumer group, but read as separate Valkey consumers
+  (`<machine name>-<process id>`). Concurrent group creation is handled (`BUSYGROUP` is ignored).
+- While processing, a replica renews its pending entries (`XCLAIM … JUSTID`), so other replicas only claim
+  meldinger (`XAUTOCLAIM`) of a replica that stopped. Before moving meldinger to the DLQ it checks
+  (`XPENDING`) that they are still pending for itself.
+- Consumers that have had no pending entries for 24 hours are removed from the group (`XGROUP DELCONSUMER`),
+  which also removes the `consumer_1` consumer of 1.x clients once its pending entries are drained.
+- A redrive takes the lock key `{meldinger-receiver}:redrive-lock:<ConsumerName>` (`SET NX` with expiry and a
+  token, renewed and released with conditional transactions); a concurrent redrive gets `409`.
+  Removing the consumer deletes the lock key.
+- Every replica reports the same DLQ length, so aggregate `meldinger_consumer_pending_melding_count`
+  with `max by (consumerName)`.
+
+No Lua scripts are used, so a few check-then-act windows remain (for example between the `XPENDING` ownership
+check and the DLQ transaction). They only matter when another replica claims a melding at that moment, which
+requires the melding to be idle for `RetryAfterMilliseconds`. Delivery is at-least-once, so consumers must be
+idempotent.

@@ -27,13 +27,20 @@ internal static class ValkeyExtensions
             ).All(x => x.Name != groupName)
         )
         {
-            await ValkeyCommandTracing.Trace("XGROUP CREATE", streamName, () =>
-                database.StreamCreateConsumerGroupAsync(
-                    streamName,
-                    groupName,
-                    Valkey.Glide.StreamPosition.Beginning
-                )
-            );
+            try
+            {
+                await ValkeyCommandTracing.Trace("XGROUP CREATE", streamName, () =>
+                    database.StreamCreateConsumerGroupAsync(
+                        streamName,
+                        groupName,
+                        Valkey.Glide.StreamPosition.Beginning
+                    )
+                );
+            }
+            catch (Exception e) when (e.Message.Contains("BUSYGROUP", StringComparison.Ordinal))
+            {
+                // Another replica created the group meanwhile.
+            }
         }
     }
 

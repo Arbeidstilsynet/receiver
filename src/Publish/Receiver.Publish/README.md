@@ -204,11 +204,15 @@ Terms used below and in the API:
   `original-trace-id`.
 - Stream entries that cannot be parsed as a `Melding` are acknowledged and logged as errors; they
   are not moved to the DLQ.
-- **`ConsumeMelding` must finish within `RetryAfterMilliseconds`.** All replicas of a consumer share
-  one Valkey consumer, so a melding that is still being processed after `RetryAfterMilliseconds` can
-  be claimed and processed again by another replica. The listener reads and claims at most
-  `MaxConcurrency` meldinger at a time and acknowledges each one as soon as it completes, so this
-  limit applies per melding, not per batch.
+- **Multiple replicas are supported.** All replicas share the consumer group, so each melding is
+  delivered to one replica. Each replica reads as its own Valkey consumer (`<machine name>-<process id>`).
+  While a melding is being consumed, the replica renews its claim every `RetryAfterMilliseconds / 3`,
+  so other replicas don't retry it, even when `ConsumeMelding` runs longer than `RetryAfterMilliseconds`.
+  Only meldinger of a replica that stopped or crashed are retried by another replica, after
+  `RetryAfterMilliseconds`. A replica only moves meldinger to the DLQ that are still pending for it.
+  Consumers of replicas that have had no pending meldinger for 24 hours are removed from the group
+  (checked hourly). Delivery is still at-least-once (for example after a crash), so `ConsumeMelding`
+  must be idempotent.
 - **Upgrading from 1.x:** on its first start, each consumer moves its pending meldinger that have
   been idle for `RetryAfterMilliseconds` to the DLQ with reason `migrated`, without consuming them.
   This happens once per consumer (tracked by the Valkey key
@@ -216,7 +220,8 @@ Terms used below and in the API:
   run is repeated on the next start). Review and redrive them with the endpoints below.
 
 The `meldinger_consumer_pending_melding_count` gauge reports the number of dead letters (the name is
-kept for existing dashboards), so alert on it being above zero. The
+kept for existing dashboards), so alert on it being above zero. Every replica reports the same DLQ, so
+aggregate it with `max by (consumerName)` instead of `sum`. The
 `meldinger_consumer_melding_retried_count` and `meldinger_consumer_melding_dead_lettered_count`
 (tag `reason`) counters track retries and meldinger moved to the DLQ.
 
@@ -228,7 +233,7 @@ route group, so conventions such as `.RequireAuthorization()` apply to all of th
 | Method | Default path | Behaviour |
 | --- | --- | --- |
 | `GET` | `/dead-letters` | Returns the dead letters, keyed by dead-letter ID. |
-| `POST` | `/dead-letters/redrive?ids=…` | Redrives the dead letters with the given `ids`, or all dead letters when `ids` is omitted. |
+| `POST` | `/dead-letters/redrive?ids=…` | Redrives the dead letters with the given `ids`, or all dead letters when `ids` is omitted. Returns `409` while another redrive of the consumer is running. |
 | `DELETE` | `/dead-letters?ids=…` | Deletes the dead letters with the given `ids`. `ids` is **required**; without it the endpoint returns `400`. |
 
 For example, to redrive two dead letters:
@@ -249,3 +254,7 @@ For programmatic use, inject `IMeldingerRedriver`:
 | `RedriveDeadLetters()` | Redrives all dead letters. |
 | `RedriveDeadLetters(deadLetterIds)` | Redrives the given dead letters. An **empty collection redrives nothing**. |
 | `DeleteDeadLetters(deadLetterIds)` | Deletes the given dead letters and returns how many were deleted. |
+
+Only one redrive per consumer runs at a time, across all replicas (Valkey lock key
+`{meldinger-receiver}:redrive-lock:<ConsumerName>`). A concurrent `RedriveDeadLetters` call throws
+`RedriveInProgressException`.

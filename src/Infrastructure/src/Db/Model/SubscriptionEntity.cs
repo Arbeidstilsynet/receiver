@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db.Model;
 
 [Table("registered_subscriptions", Schema = "public")]
-[Index(nameof(ConsumerName))]
+[Index(nameof(ConsumerName), IsUnique = true)]
 internal class SubscriptionEntity : BaseEntity
 {
     public required Guid Id { get; init; }
