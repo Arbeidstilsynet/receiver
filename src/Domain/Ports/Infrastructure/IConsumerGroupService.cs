@@ -28,7 +28,23 @@ public interface IConsumerGroupService
     );
 
     /// <summary>
-    /// Destroys the consumer group. Does nothing if it does not exist.
+    /// Destroys the consumer group together with the consumer's dead-letter queue. Does nothing if
+    /// neither exists.
     /// </summary>
     Task DeleteGroup(string consumerName, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Counts the dead letters in the consumer's dead-letter queue (0 if it does not exist).
+    /// </summary>
+    Task<long> CountDeadLetters(string consumerName, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Renames the source consumer's dead-letter queue (and its migration marker) to the target consumer's name.
+    /// Does nothing if the source has no dead-letter queue. Throws if the target already has one.
+    /// </summary>
+    Task RenameDeadLetterQueue(
+        string sourceConsumerName,
+        string targetConsumerName,
+        CancellationToken cancellationToken = default
+    );
 }

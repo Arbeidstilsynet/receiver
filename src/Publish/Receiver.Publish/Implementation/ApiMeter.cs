@@ -15,9 +15,25 @@ internal class ApiMeters
 
     private readonly Histogram<double> _meldingRequestDurationFromConsumerHook;
 
+    private readonly Counter<int> _meldingRetriedCounter;
+
+    private readonly Counter<int> _meldingMovedToDeadLetterQueueCounter;
+
     public ApiMeters(IMeterFactory meterFactory)
     {
         _meter = meterFactory.Create(MeterName);
+        _meldingRetriedCounter = _meter.CreateCounter<int>(
+            "meldinger_consumer_melding_retried_count",
+            "meldinger",
+            "Counts the number of retried deliveries of failed meldinger"
+        );
+
+        _meldingMovedToDeadLetterQueueCounter = _meter.CreateCounter<int>(
+            "meldinger_consumer_melding_dead_lettered_count",
+            "meldinger",
+            "Counts the number of meldinger moved to the dead-letter queue"
+        );
+
         _meldingConsumedCounter = _meter.CreateCounter<int>(
             "meldinger_receiver_melding_consumed_count",
             "meldinger",
@@ -50,6 +66,25 @@ internal class ApiMeters
             new KeyValuePair<string, object?>("source", melding.Source),
             new KeyValuePair<string, object?>("appId", melding.ApplicationId),
             new KeyValuePair<string, object?>("triggeredFromRedrive", fromRedrive)
+        );
+    }
+
+    public void MeldingRetried(Melding melding)
+    {
+        _meldingRetriedCounter.Add(
+            1,
+            new KeyValuePair<string, object?>("source", melding.Source),
+            new KeyValuePair<string, object?>("appId", melding.ApplicationId)
+        );
+    }
+
+    public void MeldingMovedToDeadLetterQueue(Melding melding, string reason)
+    {
+        _meldingMovedToDeadLetterQueueCounter.Add(
+            1,
+            new KeyValuePair<string, object?>("source", melding.Source),
+            new KeyValuePair<string, object?>("appId", melding.ApplicationId),
+            new KeyValuePair<string, object?>("reason", reason)
         );
     }
 

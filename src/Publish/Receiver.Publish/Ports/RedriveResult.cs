@@ -17,7 +17,7 @@ public record RedriveResult
     public int UnsuccessfulCount { get; init; }
 
     /// <summary>
-    /// Gets the list of exceptions that occurred during the redrive operation.
+    /// Gets the dead letters that could not be consumed. They stay in the dead-letter queue.
     /// </summary>
-    public List<RedriveException> RedriveExceptions { get; init; } = [];
+    public List<ConsumeFailure> Failures { get; init; } = [];
 }

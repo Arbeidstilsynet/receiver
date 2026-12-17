@@ -1,8 +1,11 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using System.Text.Json;
 using System.Threading.Channels;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
+using Arbeidstilsynet.Receiver.Implementation.Migrations;
 using Arbeidstilsynet.Receiver.Ports;
+using Arbeidstilsynet.Receiver.Ports.Model;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -58,21 +61,32 @@ internal class ReceiverListener(
             return;
         }
         var (valkey, channel) = connection.Value;
+        var retryPolicy = RetryPolicy.From(consumer);
+
+        await RunStartupMigrations(scope.ServiceProvider, consumer, retryPolicy, logger);
 
         var _ = apiMeters._meter.CreateObservableUpDownCounter(
             "meldinger_consumer_pending_melding_count",
-            () => ObservePendingMessageCount(valkey, consumer.ConsumerManifest, logger),
+            () => ObserveDeadLetterCount(valkey, consumer.ConsumerManifest, logger),
             "meldinger",
-            "Counts the number of pending meldinger"
+            "Counts the number of meldinger in the consumer's dead-letter queue"
         );
 
         // Start by getting up to date
-        await ReadFromStreamAndTriggerConsumer(
+        await ProcessNewAndRetries(
             serviceScopeFactory,
             consumer,
             valkey,
+            retryPolicy,
             apiMeters,
-            logger
+            logger,
+            stoppingToken
+        );
+
+        // Wake up at least once per retry interval, so failed meldinger are retried on time.
+        var listeningInterval = Math.Min(
+            consumer.PollInterval ?? 10 * 60 * 1000,
+            (long)retryPolicy.RetryAfter.TotalMilliseconds
         );
 
         while (!stoppingToken.IsCancellationRequested)
@@ -82,7 +96,7 @@ internal class ReceiverListener(
                 using var listeningTimeout = CancellationTokenSource.CreateLinkedTokenSource(
                     stoppingToken
                 );
-                listeningTimeout.CancelAfter(consumer.PollInterval ?? 10 * 60 * 1000);
+                listeningTimeout.CancelAfter(TimeSpan.FromMilliseconds(listeningInterval));
 
                 await foreach (var message in channel.Reader.ReadAllAsync(listeningTimeout.Token))
                 {
@@ -90,12 +104,14 @@ internal class ReceiverListener(
                         "Received notification for message ID: {MessageId}",
                         message
                     );
-                    await ReadFromStreamAndTriggerConsumer(
+                    await ProcessNewAndRetries(
                         serviceScopeFactory,
                         consumer,
                         valkey,
+                        retryPolicy,
                         apiMeters,
-                        logger
+                        logger,
+                        stoppingToken
                     );
                 }
             }
@@ -103,13 +119,15 @@ internal class ReceiverListener(
             {
                 if (!stoppingToken.IsCancellationRequested)
                 {
-                    // Timeout occurred, check for pending messages
-                    await ReadFromStreamAndTriggerConsumer(
+                    // Timeout occurred, check for new and failed messages
+                    await ProcessNewAndRetries(
                         serviceScopeFactory,
                         consumer,
                         valkey,
+                        retryPolicy,
                         apiMeters,
-                        logger
+                        logger,
+                        stoppingToken
                     );
                 }
                 else
@@ -132,6 +150,31 @@ internal class ReceiverListener(
         }
 
         channel.Writer.Complete();
+    }
+
+    private static async Task RunStartupMigrations(
+        IServiceProvider serviceProvider,
+        IMeldingerConsumer consumer,
+        RetryPolicy retryPolicy,
+        ILogger<ReceiverListener> logger
+    )
+    {
+        foreach (var migration in serviceProvider.GetServices<IConsumerStartupMigration>())
+        {
+            try
+            {
+                await migration.RunAsync(consumer.ConsumerManifest, retryPolicy);
+            }
+            catch (Exception e)
+            {
+                logger.LogError(
+                    e,
+                    "Startup migration {Migration} failed for consumer {ConsumerName}. It is retried on the next start.",
+                    migration.GetType().Name,
+                    consumer.ConsumerManifest.ConsumerName
+                );
+            }
+        }
     }
 
     public static void CheckIfConsumerManifestIsValid(ConsumerManifest consumerManifest)
@@ -161,49 +204,237 @@ internal class ReceiverListener(
         }
     }
 
-    private static async Task ReadFromStreamAndTriggerConsumer(
+    internal static async Task ProcessNewAndRetries(
         IServiceScopeFactory scopeFactory,
         IMeldingerConsumer consumer,
         IValkeyConsumer valkey,
+        RetryPolicy retryPolicy,
         ApiMeters apiMeters,
-        ILogger<ReceiverListener> logger
+        ILogger<ReceiverListener> logger,
+        CancellationToken cancellationToken
     )
     {
         using var activity = ReceiverTracer.Source.StartActivity();
 
-        var totalNotifications = 0;
-        var totalAcknowledged = 0;
-
-        var notifications = await valkey.GetNotificationsAsync(consumer.ConsumerManifest);
-        totalNotifications += notifications.Count;
-
-        var (messageIdsToAcknowledge, _) = await consumer.ConsumeNotifications(
-            scopeFactory,
-            notifications,
-            apiMeters,
-            logger
-        );
-
-        if (messageIdsToAcknowledge.Count > 0)
+        // An entry's idle time starts when it is read or claimed, so only fetch as many entries as can be processed
+        // at once. Otherwise queued entries count against RetryAfter and can be claimed by another replica.
+        var batchSize = Math.Max(1, consumer.MaxConcurrency ?? 1);
+        var received = 0;
+        var acknowledged = 0;
+        ReadBatch batch;
+        do
         {
-            _ = await valkey.AcknowledgeMessagesAsync(
-                consumer.ConsumerManifest,
-                messageIdsToAcknowledge
+            batch = await valkey.ReadNewAsync(consumer.ConsumerManifest, batchSize);
+            received += batch.Messages.Count;
+            var (batchAcknowledged, _) = await ConsumeAndAcknowledge(
+                scopeFactory,
+                consumer,
+                valkey,
+                batch.Messages,
+                _ => 1,
+                retryPolicy,
+                apiMeters,
+                logger
             );
-            totalAcknowledged += messageIdsToAcknowledge.Count;
-        }
+            acknowledged += batchAcknowledged;
+        } while (batch.HasMore && !cancellationToken.IsCancellationRequested);
 
-        if (totalNotifications > 0)
+        if (received > 0)
         {
             logger.LogInformation(
                 "We have received {NotificationCount} notifications, where {ProcessedNotificationCount} was handled by a consumer.",
-                totalNotifications,
-                totalAcknowledged
+                received,
+                acknowledged
+            );
+        }
+
+        await ProcessRetries(
+            scopeFactory,
+            consumer,
+            valkey,
+            retryPolicy,
+            batchSize,
+            apiMeters,
+            logger,
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Retries pending meldinger that failed (or were abandoned) at least <see cref="RetryPolicy.RetryAfter"/> ago.
+    /// </summary>
+    private static async Task ProcessRetries(
+        IServiceScopeFactory scopeFactory,
+        IMeldingerConsumer consumer,
+        IValkeyConsumer valkey,
+        RetryPolicy retryPolicy,
+        int batchSize,
+        ApiMeters apiMeters,
+        ILogger<ReceiverListener> logger,
+        CancellationToken cancellationToken
+    )
+    {
+        var cursor = StreamIds.Start;
+        do
+        {
+            var batch = await valkey.ClaimRetriesAsync(
+                consumer.ConsumerManifest,
+                retryPolicy.RetryAfter,
+                cursor,
+                batchSize
+            );
+            cursor = batch.NextCursor;
+            if (batch.Messages.Count == 0)
+            {
+                continue;
+            }
+
+            long Attempt(MessageId id) => batch.DeliveryCounts.GetValueOrDefault(id, 1);
+
+            // The consumer was stopped during the last attempt, so it was neither acknowledged nor moved to the DLQ.
+            var outOfAttempts = batch
+                .Messages.Where(kvp => Attempt(kvp.Key) > retryPolicy.MaxAttempts)
+                .Select(kvp => new DeadLetter
+                {
+                    OriginalId = kvp.Key,
+                    Payload = JsonSerializer.Serialize(kvp.Value),
+                    Attempts = Attempt(kvp.Key) - 1,
+                    Reason = DeadLetterReason.MaxAttempts,
+                    Error = $"Not acknowledged within {retryPolicy.MaxAttempts} delivery attempts.",
+                    OriginalTraceId = kvp.Value.GetInternalTag("rootTraceId"),
+                })
+                .ToList();
+            await MoveToDeadLetterQueue(
+                consumer,
+                valkey,
+                outOfAttempts,
+                batch.Messages,
+                apiMeters,
+                logger
+            );
+
+            var retries = batch
+                .Messages.Where(kvp => Attempt(kvp.Key) <= retryPolicy.MaxAttempts)
+                .ToDictionary();
+            foreach (var melding in retries.Values)
+            {
+                apiMeters.MeldingRetried(melding);
+            }
+            var (acknowledged, movedToDeadLetterQueue) = await ConsumeAndAcknowledge(
+                scopeFactory,
+                consumer,
+                valkey,
+                retries,
+                Attempt,
+                retryPolicy,
+                apiMeters,
+                logger
+            );
+
+            logger.LogInformation(
+                "Retried {RetryCount} failed messages for consumer {ConsumerName}: {AcknowledgedCount} succeeded, {MovedToDeadLetterQueueCount} moved to the dead-letter queue.",
+                retries.Count,
+                consumer.ConsumerManifest.ConsumerName,
+                acknowledged,
+                movedToDeadLetterQueue
+            );
+        } while (cursor != StreamIds.Start && !cancellationToken.IsCancellationRequested);
+    }
+
+    /// <summary>
+    /// Consumes the meldinger. Each one is acknowledged as soon as it succeeds, or moved to the DLQ as soon as its
+    /// last attempt fails, so its pending idle time only covers its own processing.
+    /// Other failed messages stay pending and are retried later.
+    /// </summary>
+    private static async Task<(int Acknowledged, int MovedToDeadLetterQueue)> ConsumeAndAcknowledge(
+        IServiceScopeFactory scopeFactory,
+        IMeldingerConsumer consumer,
+        IValkeyConsumer valkey,
+        Dictionary<MessageId, Melding> messages,
+        Func<MessageId, long> attempt,
+        RetryPolicy retryPolicy,
+        ApiMeters apiMeters,
+        ILogger<ReceiverListener> logger
+    )
+    {
+        if (messages.Count == 0)
+        {
+            return (0, 0);
+        }
+
+        bool IsLastAttempt(MessageId id) => attempt(id) >= retryPolicy.MaxAttempts;
+
+        async Task OnCompleted(MessageId messageId, ConsumeFailure? failure)
+        {
+            if (failure is null)
+            {
+                await valkey.AcknowledgeMessageAsync(consumer.ConsumerManifest, messageId);
+            }
+            else if (IsLastAttempt(messageId))
+            {
+                DeadLetter deadLetter = new()
+                {
+                    OriginalId = messageId,
+                    Payload = JsonSerializer.Serialize(messages[messageId]),
+                    Attempts = attempt(messageId),
+                    Reason = DeadLetterReason.MaxAttempts,
+                    Error = failure.Error,
+                    TraceId = failure.TraceId,
+                    OriginalTraceId = failure.OriginalTraceId,
+                };
+                await MoveToDeadLetterQueue(
+                    consumer,
+                    valkey,
+                    [deadLetter],
+                    messages,
+                    apiMeters,
+                    logger
+                );
+            }
+        }
+
+        var (successful, failures) = await consumer.ConsumeMeldinger(
+            scopeFactory,
+            messages,
+            apiMeters,
+            logger,
+            onCompleted: OnCompleted
+        );
+
+        return (successful.Count, failures.Count(f => IsLastAttempt(f.MessageId)));
+    }
+
+    private static async Task MoveToDeadLetterQueue(
+        IMeldingerConsumer consumer,
+        IValkeyConsumer valkey,
+        List<DeadLetter> deadLetters,
+        Dictionary<MessageId, Melding> messages,
+        ApiMeters apiMeters,
+        ILogger<ReceiverListener> logger
+    )
+    {
+        if (deadLetters.Count == 0)
+        {
+            return;
+        }
+
+        await valkey.MoveToDeadLetterQueueAsync(consumer.ConsumerManifest, deadLetters);
+        foreach (var deadLetter in deadLetters)
+        {
+            var melding = messages[deadLetter.OriginalId];
+            apiMeters.MeldingMovedToDeadLetterQueue(melding, deadLetter.Reason);
+            logger.LogWarning(
+                "Moved melding {MeldingId} (message {MessageId}) to the dead-letter queue of consumer {ConsumerName} after {Attempts} attempts: {Error}",
+                melding.Id,
+                deadLetter.OriginalId,
+                consumer.ConsumerManifest.ConsumerName,
+                deadLetter.Attempts,
+                deadLetter.Error
             );
         }
     }
 
-    private static IEnumerable<Measurement<long>> ObservePendingMessageCount(
+    private static IEnumerable<Measurement<long>> ObserveDeadLetterCount(
         IValkeyConsumer valkey,
         ConsumerManifest consumerManifest,
         ILogger<ReceiverListener> logger
@@ -212,10 +443,7 @@ internal class ReceiverListener(
         try
         {
             // Observable instrument callbacks are synchronous, and GLIDE only offers an async API.
-            var count = valkey
-                .GetPendingMessageCountAsync(consumerManifest)
-                .GetAwaiter()
-                .GetResult();
+            var count = valkey.CountDeadLettersAsync(consumerManifest).GetAwaiter().GetResult();
             return
             [
                 new Measurement<long>(
@@ -226,7 +454,7 @@ internal class ReceiverListener(
         }
         catch (Exception e)
         {
-            logger.LogWarning(e, "Could not read the pending message count from valkey.");
+            logger.LogWarning(e, "Could not count the dead letters in valkey.");
             return [];
         }
     }

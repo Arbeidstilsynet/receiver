@@ -1,7 +1,9 @@
 using Arbeidstilsynet.Receiver.Implementation;
+using Arbeidstilsynet.Receiver.Implementation.Migrations;
 using Arbeidstilsynet.Receiver.Ports;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
@@ -68,6 +70,7 @@ public static class DependencyInjectionExtensions
         where T : class, IMeldingerConsumer
     {
         services.AddScoped<IMeldingerConsumer, T>();
+        services.AddScoped<IConsumerStartupMigration, LegacyPendingDeadLetterMigration>();
         services.AddHostedService<ReceiverListener>();
         services.AddMeldingerReceiver(valkeyConfiguration, meldingerReceiverApiConfiguration);
         return services;
@@ -123,39 +126,43 @@ public static class DependencyInjectionExtensions
     }
 
     /// <summary>
-    /// Registers and exposes endpoints which can be used to redrive/check messages on the meldinger-stream.
+    /// Maps endpoints to list, redrive and delete the consumer's dead letters:
+    /// <list type="bullet">
+    /// <item><c>GET {pattern}</c> lists all dead letters, keyed by dead-letter ID.</item>
+    /// <item><c>POST {pattern}/redrive?ids=…</c> redrives the selected dead letters, or all when <c>ids</c> is omitted.</item>
+    /// <item><c>DELETE {pattern}?ids=…</c> deletes the selected dead letters. <c>ids</c> is required.</item>
+    /// </list>
     /// </summary>
-    public static RouteHandlerBuilder MapCommonRedriveEndpoints(
+    /// <param name="endpoints">The endpoint route builder.</param>
+    /// <param name="pattern">The route prefix of the endpoints.</param>
+    /// <returns>The route group builder for further customization (e.g. authorization).</returns>
+    public static RouteGroupBuilder MapDeadLetterEndpoints(
         this IEndpointRouteBuilder endpoints,
-        string pattern = "/redrive-actions"
+        string pattern = "/dead-letters"
     )
     {
-        var group = endpoints.MapGroup(pattern).WithTags("Redrive Actions");
+        var group = endpoints.MapGroup(pattern).WithTags("Dead letters");
 
-        group.MapGet("/get-pending-messages", ([FromServices] IMeldingerRedriver redriver) =>
-        {
-            return redriver.GetPendingMessages();
-        });
+        group.MapGet("/", ([FromServices] IMeldingerRedriver redriver) =>
+            redriver.GetDeadLetters()
+        );
         group.MapPost(
-            "/acknowledge-pending-messages",
-            async ([FromServices] IMeldingerRedriver redriver, [FromQuery] string[]? messageIds) =>
-            {
-                if (messageIds == null || messageIds.Length == 0)
-                {
-                    var result = await redriver.GetPendingMessages();
-                    return await redriver.AcknowledgePendingMessages([.. result.Keys]);
-                }
-                return await redriver.AcknowledgePendingMessages([.. messageIds]);
-            }
+            "/redrive",
+            ([FromServices] IMeldingerRedriver redriver, [FromQuery] string[]? ids) =>
+                ids is { Length: > 0 }
+                    ? redriver.RedriveDeadLetters(ids)
+                    : redriver.RedriveDeadLetters()
         );
-        return group.MapPost(
-            "/redrive-pending-messages",
-            ([FromServices] IMeldingerRedriver redriver, [FromQuery] string[]? messageIds) =>
-            {
-                return messageIds is { Length: > 0 }
-                    ? redriver.RedrivePendingMessages(messageIds)
-                    : redriver.RedrivePendingMessages();
-            }
+        group.MapDelete(
+            "/",
+            async Task<Results<Ok<long>, BadRequest<string>>> (
+                [FromServices] IMeldingerRedriver redriver,
+                [FromQuery] string[]? ids
+            ) =>
+                ids is { Length: > 0 }
+                    ? TypedResults.Ok(await redriver.DeleteDeadLetters(ids))
+                    : TypedResults.BadRequest("Specify the dead letters to delete with ?ids=.")
         );
+        return group;
     }
 }

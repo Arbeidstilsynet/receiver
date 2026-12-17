@@ -41,22 +41,25 @@ internal static class ValkeyExtensions
     /// Consumes notifications from a Redis stream and processes them using the provided consumer.
     /// When maxConcurrency > 1, creates per-message DI scopes for parallel processing.
     /// When sequential, uses the provided consumer directly.
+    /// <c>onCompleted</c> is called as soon as a melding is consumed, with its failure or null on success, so it can
+    /// be acknowledged without waiting for the rest of the batch.
     /// </summary>
     public static async Task<(
-        List<MessageId> SuccessfulMessages,
-        List<RedriveException> UnsuccessfulMessages
-    )> ConsumeNotifications(
+        List<MessageId> Successful,
+        List<ConsumeFailure> Failures
+    )> ConsumeMeldinger(
         this IMeldingerConsumer consumer,
         IServiceScopeFactory scopeFactory,
         Dictionary<MessageId, Melding> notifications,
         ApiMeters apiMeters,
         ILogger logger,
-        bool triggeredFromRedrive = false
+        bool triggeredFromRedrive = false,
+        Func<MessageId, ConsumeFailure?, Task>? onCompleted = null
     )
     {
         var maxConcurrency = consumer.MaxConcurrency ?? 1;
-        var successfulMessages = new ConcurrentBag<MessageId>();
-        var unsuccessfulMessages = new ConcurrentBag<RedriveException>();
+        var successful = new ConcurrentBag<MessageId>();
+        var failures = new ConcurrentBag<ConsumeFailure>();
 
         await Parallel.ForEachAsync(
             notifications,
@@ -70,27 +73,36 @@ internal static class ValkeyExtensions
                     maxConcurrency > 1
                         ? scope.ServiceProvider.GetRequiredService<IMeldingerConsumer>()
                         : consumer;
-                await effectiveConsumer.ConsumeMelding(
+                var failure = await effectiveConsumer.ConsumeMelding(
                     kvp,
                     scope.ServiceProvider,
-                    successfulMessages,
-                    unsuccessfulMessages,
                     apiMeters,
                     logger,
                     triggeredFromRedrive
                 );
+                if (failure is null)
+                {
+                    successful.Add(kvp.Key);
+                }
+                else
+                {
+                    failures.Add(failure);
+                }
+                if (onCompleted is not null)
+                {
+                    await onCompleted(kvp.Key, failure);
+                }
             }
         );
 
-        return (successfulMessages.ToList(), unsuccessfulMessages.ToList());
+        return (successful.ToList(), failures.ToList());
     }
 
-    private static async Task ConsumeMelding(
+    /// <returns>The failure, or null if the melding was consumed successfully.</returns>
+    private static async Task<ConsumeFailure?> ConsumeMelding(
         this IMeldingerConsumer consumer,
         KeyValuePair<MessageId, Melding> meldingToConsumePair,
         IServiceProvider serviceProvider,
-        ConcurrentBag<MessageId> successfulMessages,
-        ConcurrentBag<RedriveException> unsuccessfulMessages,
         ApiMeters apiMeters,
         ILogger logger,
         bool triggeredFromRedrive = false
@@ -117,7 +129,6 @@ internal static class ValkeyExtensions
             var consumedAt = DateTime.Now;
             apiMeters.MeldingConsumed(melding, triggeredFromRedrive);
             await consumer.ConsumeMelding(melding);
-            successfulMessages.Add(messageId);
 
             // update metrics
             apiMeters.MeldingAcknowledged(melding, triggeredFromRedrive);
@@ -127,21 +138,19 @@ internal static class ValkeyExtensions
                 consumedAt,
                 triggeredFromRedrive
             );
+            return null;
         }
         catch (Exception e)
         {
-            var rootTraceId = meldingToConsumePair.Value.GetInternalTag("rootTraceId");
-            unsuccessfulMessages.Add(
-                new RedriveException()
-                {
-                    ValkeyMessageId = messageId.ToString(),
-                    MeldingId = melding.Id,
-                    ExceptionMessage = e.Message,
-                    TraceId = activity?.TraceId.ToString(),
-                    OriginalTraceId = rootTraceId,
-                }
-            );
             logger.LogError(e, "Error consuming message with ID {MessageId}", messageId);
+            return new ConsumeFailure()
+            {
+                MessageId = messageId.ToString(),
+                MeldingId = melding.Id,
+                Error = e.Message,
+                TraceId = activity?.TraceId.ToString(),
+                OriginalTraceId = meldingToConsumePair.Value.GetInternalTag("rootTraceId"),
+            };
         }
     }
 }
