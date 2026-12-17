@@ -4,37 +4,39 @@ using Arbeidstilsynet.Receiver.Ports.Model;
 namespace Arbeidstilsynet.Receiver.Ports;
 
 /// <summary>
-/// Provides methods for inspecting and redriving (reprocessing) the consumer's dead-letter queue: meldinger
-/// that failed <see cref="IMeldingerConsumer.MaxDeliveryAttempts"/> times.
-/// This interface can be dependency injected to trigger redrive operations for the consumer.
+/// Inspects, redrives (reprocesses) and deletes the consumer's dead letters: meldinger that failed
+/// <see cref="IMeldingerConsumer.MaxDeliveryAttempts"/> times and were moved to its dead-letter queue.
+/// Dead letters are identified by their dead-letter ID (the keys returned by <see cref="GetDeadLetters"/>),
+/// not by melding ID.
 /// </summary>
 public interface IMeldingerRedriver
 {
     /// <summary>
-    /// Attempts to redrive (reprocess) all dead-lettered messages of the consumer.
-    /// Successfully processed messages are removed from the dead-letter queue; failed ones stay.
+    /// Gets all dead letters of the consumer.
+    /// </summary>
+    /// <returns>A dictionary which maps dead-letter IDs to their melding.</returns>
+    Task<Dictionary<string, Melding>> GetDeadLetters();
+
+    /// <summary>
+    /// Redrives all dead letters of the consumer.
+    /// Successfully consumed dead letters are deleted; failed ones stay in the dead-letter queue.
     /// </summary>
     /// <returns>A redrive result which summarizes the operation.</returns>
-    Task<RedriveResult> RedrivePendingMessages();
+    Task<RedriveResult> RedriveDeadLetters();
 
     /// <summary>
-    /// Attempts to redrive only the specified dead-lettered messages.
-    /// Unknown or already removed IDs are ignored. An empty collection redrives nothing.
+    /// Redrives only the specified dead letters.
+    /// Unknown or already deleted IDs are ignored. An empty collection redrives nothing.
     /// </summary>
-    /// <param name="messageIds">Dead-letter stream message IDs returned by <see cref="GetPendingMessages"/>, not melding IDs.</param>
-    /// <returns>A redrive result which summarizes the selected messages.</returns>
-    Task<RedriveResult> RedrivePendingMessages(IReadOnlyCollection<string> messageIds);
+    /// <param name="deadLetterIds">Dead-letter IDs returned by <see cref="GetDeadLetters"/>.</param>
+    /// <returns>A redrive result which summarizes the selected dead letters.</returns>
+    Task<RedriveResult> RedriveDeadLetters(IReadOnlyCollection<string> deadLetterIds);
 
     /// <summary>
-    /// Gets all dead-lettered messages of the consumer.
+    /// Deletes the specified dead letters without consuming them.
+    /// Unknown or already deleted IDs are ignored. An empty collection deletes nothing.
     /// </summary>
-    /// <returns>A dictionary which maps dead-letter stream message IDs to a received melding.</returns>
-    Task<Dictionary<string, Melding>> GetPendingMessages();
-
-    /// <summary>
-    /// Removes the provided messages from the dead-letter queue without reprocessing them.
-    /// </summary>
-    /// <param name="messageIds">Dead-letter stream message IDs to remove.</param>
-    /// <returns>Count of removed messages.</returns>
-    Task<long> AcknowledgePendingMessages(List<string> messageIds);
+    /// <param name="deadLetterIds">Dead-letter IDs returned by <see cref="GetDeadLetters"/>.</param>
+    /// <returns>The number of deleted dead letters.</returns>
+    Task<long> DeleteDeadLetters(IReadOnlyCollection<string> deadLetterIds);
 }

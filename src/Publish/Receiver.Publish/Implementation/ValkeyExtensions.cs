@@ -43,9 +43,9 @@ internal static class ValkeyExtensions
     /// When sequential, uses the provided consumer directly.
     /// </summary>
     public static async Task<(
-        List<MessageId> SuccessfulMessages,
-        List<RedriveException> UnsuccessfulMessages
-    )> ConsumeNotifications(
+        List<MessageId> Successful,
+        List<ConsumeFailure> Failures
+    )> ConsumeMeldinger(
         this IMeldingerConsumer consumer,
         IServiceScopeFactory scopeFactory,
         Dictionary<MessageId, Melding> notifications,
@@ -55,8 +55,8 @@ internal static class ValkeyExtensions
     )
     {
         var maxConcurrency = consumer.MaxConcurrency ?? 1;
-        var successfulMessages = new ConcurrentBag<MessageId>();
-        var unsuccessfulMessages = new ConcurrentBag<RedriveException>();
+        var successful = new ConcurrentBag<MessageId>();
+        var failures = new ConcurrentBag<ConsumeFailure>();
 
         await Parallel.ForEachAsync(
             notifications,
@@ -73,8 +73,8 @@ internal static class ValkeyExtensions
                 await effectiveConsumer.ConsumeMelding(
                     kvp,
                     scope.ServiceProvider,
-                    successfulMessages,
-                    unsuccessfulMessages,
+                    successful,
+                    failures,
                     apiMeters,
                     logger,
                     triggeredFromRedrive
@@ -82,15 +82,15 @@ internal static class ValkeyExtensions
             }
         );
 
-        return (successfulMessages.ToList(), unsuccessfulMessages.ToList());
+        return (successful.ToList(), failures.ToList());
     }
 
     private static async Task ConsumeMelding(
         this IMeldingerConsumer consumer,
         KeyValuePair<MessageId, Melding> meldingToConsumePair,
         IServiceProvider serviceProvider,
-        ConcurrentBag<MessageId> successfulMessages,
-        ConcurrentBag<RedriveException> unsuccessfulMessages,
+        ConcurrentBag<MessageId> successful,
+        ConcurrentBag<ConsumeFailure> failures,
         ApiMeters apiMeters,
         ILogger logger,
         bool triggeredFromRedrive = false
@@ -117,7 +117,7 @@ internal static class ValkeyExtensions
             var consumedAt = DateTime.Now;
             apiMeters.MeldingConsumed(melding, triggeredFromRedrive);
             await consumer.ConsumeMelding(melding);
-            successfulMessages.Add(messageId);
+            successful.Add(messageId);
 
             // update metrics
             apiMeters.MeldingAcknowledged(melding, triggeredFromRedrive);
@@ -131,12 +131,12 @@ internal static class ValkeyExtensions
         catch (Exception e)
         {
             var rootTraceId = meldingToConsumePair.Value.GetInternalTag("rootTraceId");
-            unsuccessfulMessages.Add(
-                new RedriveException()
+            failures.Add(
+                new ConsumeFailure()
                 {
-                    ValkeyMessageId = messageId.ToString(),
+                    MessageId = messageId.ToString(),
                     MeldingId = melding.Id,
-                    ExceptionMessage = e.Message,
+                    Error = e.Message,
                     TraceId = activity?.TraceId.ToString(),
                     OriginalTraceId = rootTraceId,
                 }

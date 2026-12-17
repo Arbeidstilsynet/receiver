@@ -13,7 +13,7 @@ public interface ISubscriptionService
     /// subscriptions are only removed for apps that no other consumer is registered for.
     /// </summary>
     /// <param name="consumerName">The consumer to delete.</param>
-    /// <param name="force">Delete even if the consumer has unacknowledged or dead-lettered messages.</param>
+    /// <param name="force">Delete even if the consumer has unacknowledged messages or dead letters.</param>
     /// <param name="cancellationToken"></param>
     public Task DeleteSubscription(
         string consumerName,

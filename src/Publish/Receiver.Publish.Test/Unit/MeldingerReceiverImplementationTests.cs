@@ -31,7 +31,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     [Theory]
     [InlineData(0)]
     [InlineData(11)]
-    public async Task GetNotifications_WhenCalledWithNotificationForApp_ReturnsNotificationForFirstCall(
+    public async Task ReadNew_WhenCalledWithNotificationForApp_ReturnsNotificationForFirstCall(
         int existingMessageCount
     )
     {
@@ -69,32 +69,33 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             }
         );
         //act
-        var result = await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
         //assert
         result.ShouldNotBeEmpty();
         result.Values.First().ShouldBeEquivalentTo(testDto);
 
-        var resultAfterNotificationWasAlreadyRetrieved =
-            await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        var resultAfterNotificationWasAlreadyRetrieved = await _valkeyConsumer.ReadNewAsync(
+            consumerManifest
+        );
         resultAfterNotificationWasAlreadyRetrieved.ShouldBeEmpty();
     }
 
     [Fact]
-    public async Task GetNotifications_WhenCalledWithNoNotificationsForApp_ReturnsEmptyAndIdWasAcknowledged()
+    public async Task ReadNew_WhenCalledWithNoNotificationsForApp_ReturnsEmptyAndIdWasAcknowledged()
     {
         //arrange
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding("non-existing-app-id"));
         //act
-        var result = await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
         //assert
         result.ShouldBeEmpty();
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(0);
     }
 
     [Fact]
-    public async Task GetNotifications_WhenStreamContainsInvalidMessage_AcknowledgesItWithoutDeadLettering()
+    public async Task ReadNew_WhenStreamContainsInvalidMessage_AcknowledgesItWithoutMovingToDeadLetterQueue()
     {
         //arrange
         var consumerManifest = CreateManifest();
@@ -104,28 +105,28 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             [new(IConstants.Stream.MessageKey, "not json")]
         );
         //act
-        var result = await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
         //assert
         result.ShouldBeEmpty();
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(0);
-        (await _valkeyConsumer.GetPendingMessageCountAsync(consumerManifest)).ShouldBe(0);
+        (await _valkeyConsumer.CountDeadLettersAsync(consumerManifest)).ShouldBe(0);
     }
 
     [Fact]
-    public async Task GetNotifications_WhenCalledWithNotificationsForAppAndAckAfterwards_MakesNotificationNotAccessibleAnymore()
+    public async Task ReadNew_WhenCalledWithNotificationsForAppAndAckAfterwards_MakesNotificationNotAccessibleAnymore()
     {
         //arrange
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding(consumerManifest));
         //act
-        var result = await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
         result.Count.ShouldBe(1);
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(1);
         await _valkeyConsumer.AcknowledgeMessageAsync(consumerManifest, result.Keys.First());
         //assert
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(0);
-        (await _valkeyConsumer.GetPendingMessagesAsync(consumerManifest)).ShouldBeEmpty();
+        (await _valkeyConsumer.GetDeadLettersAsync(consumerManifest)).ShouldBeEmpty();
     }
 
     [Fact]
@@ -135,7 +136,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding(consumerManifest));
-        var result = await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        var result = await _valkeyConsumer.ReadNewAsync(consumerManifest);
         //act
         var ackCount = await _valkeyConsumer.AcknowledgeMessageAsync(
             consumerManifest,
@@ -159,16 +160,16 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     }
 
     [Fact]
-    public async Task DeadLetter_WhenCalledForPendingMessage_MovesItToTheConsumersDeadLetterStream()
+    public async Task MoveToDeadLetterQueue_WhenCalledForPendingMessage_AcknowledgesAndAddsIt()
     {
         //arrange
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         var melding = CreateMelding(consumerManifest);
         var messageId = await AddMelding(melding);
-        await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest);
         //act
-        await _valkeyConsumer.DeadLetterAsync(
+        await _valkeyConsumer.MoveToDeadLetterQueueAsync(
             consumerManifest,
             [
                 new DeadLetter
@@ -183,15 +184,15 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         );
         //assert
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(0);
-        var deadLetters = await _valkeyConsumer.GetPendingMessagesAsync(consumerManifest);
+        var deadLetters = await _valkeyConsumer.GetDeadLettersAsync(consumerManifest);
         deadLetters.Count.ShouldBe(1);
         deadLetters.Keys.ShouldNotContain(messageId);
         deadLetters.Values.Single().ShouldBeEquivalentTo(melding);
-        (await _valkeyConsumer.GetPendingMessageCountAsync(consumerManifest)).ShouldBe(1);
+        (await _valkeyConsumer.CountDeadLettersAsync(consumerManifest)).ShouldBe(1);
 
         var entry = (
             await _testDatabase.StreamRangeAsync(
-                IConstants.Stream.DeadLetterStreamName(consumerManifest.ConsumerName)
+                IConstants.Stream.DeadLetterQueueName(consumerManifest.ConsumerName)
             )
         ).Single();
         entry[DeadLetterFields.OriginalId].ToString().ShouldBe(messageId);
@@ -201,17 +202,17 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     }
 
     [Fact]
-    public async Task ReclaimPendingMessages_WhenMessagesAreIdle_ReturnsThemWithIncrementedDeliveryCount()
+    public async Task ClaimRetries_WhenMessagesAreIdle_ReturnsThemWithIncrementedDeliveryCount()
     {
         //arrange
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         var melding = CreateMelding(consumerManifest);
         var messageId = await AddMelding(melding);
-        await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest);
         await Task.Delay(20, TestContext.Current.CancellationToken);
         //act
-        var result = await _valkeyConsumer.ReclaimPendingMessagesAsync(
+        var result = await _valkeyConsumer.ClaimRetriesAsync(
             consumerManifest,
             TimeSpan.FromMilliseconds(10),
             StreamIds.Start
@@ -220,19 +221,19 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         result.Messages.Keys.ShouldBe([messageId]);
         result.Messages[messageId].ShouldBeEquivalentTo(melding);
         result.DeliveryCounts[messageId].ShouldBe(2);
-        result.NextStartId.ShouldBe(StreamIds.Start);
+        result.NextCursor.ShouldBe(StreamIds.Start);
     }
 
     [Fact]
-    public async Task ReclaimPendingMessages_WhenMessagesAreNotIdleLongEnough_ReturnsNothing()
+    public async Task ClaimRetries_WhenMessagesAreNotIdleLongEnough_ReturnsNothing()
     {
         //arrange
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding(consumerManifest));
-        await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest);
         //act
-        var result = await _valkeyConsumer.ReclaimPendingMessagesAsync(
+        var result = await _valkeyConsumer.ClaimRetriesAsync(
             consumerManifest,
             TimeSpan.FromMinutes(1),
             StreamIds.Start
@@ -243,24 +244,24 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     }
 
     [Fact]
-    public async Task MigratePendingToDeadLetter_WhenCalledTwice_MovesIdlePendingMessagesOnlyOnce()
+    public async Task MigrateLegacyPending_WhenCalledTwice_MovesIdlePendingMessagesOnlyOnce()
     {
         //arrange
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         var melding = CreateMelding(consumerManifest);
         var messageId = await AddMelding(melding);
-        await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest);
         await Task.Delay(20, TestContext.Current.CancellationToken);
         //act
-        var firstRun = await _valkeyConsumer.MigratePendingToDeadLetterAsync(
+        var firstRun = await _valkeyConsumer.MigrateLegacyPendingAsync(
             consumerManifest,
             TimeSpan.FromMilliseconds(10)
         );
         await AddMelding(CreateMelding(consumerManifest));
-        await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest);
         await Task.Delay(20, TestContext.Current.CancellationToken);
-        var secondRun = await _valkeyConsumer.MigratePendingToDeadLetterAsync(
+        var secondRun = await _valkeyConsumer.MigrateLegacyPendingAsync(
             consumerManifest,
             TimeSpan.FromMilliseconds(10)
         );
@@ -268,11 +269,11 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         firstRun.ShouldBe(1);
         secondRun.ShouldBe(0);
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(1);
-        var deadLetters = await _valkeyConsumer.GetPendingMessagesAsync(consumerManifest);
+        var deadLetters = await _valkeyConsumer.GetDeadLettersAsync(consumerManifest);
         deadLetters.Values.Single().ShouldBeEquivalentTo(melding);
         var entry = (
             await _testDatabase.StreamRangeAsync(
-                IConstants.Stream.DeadLetterStreamName(consumerManifest.ConsumerName)
+                IConstants.Stream.DeadLetterQueueName(consumerManifest.ConsumerName)
             )
         ).Single();
         entry[DeadLetterFields.OriginalId].ToString().ShouldBe(messageId);
@@ -281,22 +282,22 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     }
 
     [Fact]
-    public async Task MigratePendingToDeadLetter_WhenPendingMessagesAreNotIdle_LeavesThemPending()
+    public async Task MigrateLegacyPending_WhenPendingMessagesAreNotIdle_LeavesThemPending()
     {
         //arrange
         var consumerManifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(consumerManifest);
         await AddMelding(CreateMelding(consumerManifest));
-        await _valkeyConsumer.GetNotificationsAsync(consumerManifest);
+        await _valkeyConsumer.ReadNewAsync(consumerManifest);
         //act
-        var moved = await _valkeyConsumer.MigratePendingToDeadLetterAsync(
+        var moved = await _valkeyConsumer.MigrateLegacyPendingAsync(
             consumerManifest,
             TimeSpan.FromMinutes(1)
         );
         //assert
         moved.ShouldBe(0);
         (await GetPendingEntryCount(consumerManifest)).ShouldBe(1);
-        (await _valkeyConsumer.GetPendingMessageCountAsync(consumerManifest)).ShouldBe(0);
+        (await _valkeyConsumer.CountDeadLettersAsync(consumerManifest)).ShouldBe(0);
     }
 
     [Theory]
@@ -311,7 +312,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         var manifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(manifest);
         var meldinger = Enumerable.Range(0, count).Select(_ => CreateMelding(manifest)).ToList();
-        await _valkeyConsumer.DeadLetterAsync(
+        await _valkeyConsumer.MoveToDeadLetterQueueAsync(
             manifest,
             meldinger
                 .Select(m => new DeadLetter
@@ -323,7 +324,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
                 })
                 .ToList()
         );
-        var deadLetters = await _valkeyConsumer.GetPendingMessagesAsync(manifest);
+        var deadLetters = await _valkeyConsumer.GetDeadLettersAsync(manifest);
         deadLetters.Count.ShouldBe(count);
 
         var consumer = Substitute.For<IMeldingerConsumer>();
@@ -348,21 +349,19 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         var selected = deadLetters.Last();
 
         var result = redriveAll
-            ? await redriver.RedrivePendingMessages()
-            : await redriver.RedrivePendingMessages([selected.Key]);
+            ? await redriver.RedriveDeadLetters()
+            : await redriver.RedriveDeadLetters([selected.Key]);
 
         result.SuccessfulCount.ShouldBe(redriveAll ? count : 1);
         result.UnsuccessfulCount.ShouldBe(0);
-        result.RedriveExceptions.ShouldBeEmpty();
+        result.Failures.ShouldBeEmpty();
         await consumer.Received(1).ConsumeMelding(Arg.Is<Melding>(m => m.Id == selected.Value.Id));
         var expectedRemaining = redriveAll
             ? new Dictionary<string, Melding>()
             : deadLetters.Where(kvp => kvp.Key != selected.Key).ToDictionary();
-        var remaining = await _valkeyConsumer.GetPendingMessagesAsync(manifest);
+        var remaining = await _valkeyConsumer.GetDeadLettersAsync(manifest);
         remaining.Keys.ShouldBe(expectedRemaining.Keys, ignoreOrder: true);
-        (await _valkeyConsumer.GetPendingMessageCountAsync(manifest)).ShouldBe(
-            expectedRemaining.Count
-        );
+        (await _valkeyConsumer.CountDeadLettersAsync(manifest)).ShouldBe(expectedRemaining.Count);
     }
 
     [Fact]
@@ -370,7 +369,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     {
         //arrange
         var manifest = CreateManifest();
-        await _valkeyConsumer.DeadLetterAsync(
+        await _valkeyConsumer.MoveToDeadLetterQueueAsync(
             manifest,
             [
                 new DeadLetter
@@ -382,16 +381,16 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
                 },
             ]
         );
-        var id = (await _valkeyConsumer.GetPendingMessagesAsync(manifest)).Keys.Single();
+        var id = (await _valkeyConsumer.GetDeadLettersAsync(manifest)).Keys.Single();
         //act
         var deleted = await _valkeyConsumer.DeleteDeadLettersAsync(manifest, [id, id, "0-42"]);
         //assert
         deleted.ShouldBe(1);
-        (await _valkeyConsumer.GetPendingMessageCountAsync(manifest)).ShouldBe(0);
+        (await _valkeyConsumer.CountDeadLettersAsync(manifest)).ShouldBe(0);
     }
 
     [Fact]
-    public async Task ReadFromStream_WhenConsumerKeepsFailing_RetriesAndDeadLettersOnLastAttempt()
+    public async Task ProcessNewAndRetries_WhenConsumerKeepsFailing_RetriesAndMovesToDeadLetterQueueAfterLastAttempt()
     {
         //arrange
         var manifest = CreateManifest();
@@ -401,11 +400,11 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         var (consumer, services) = CreateFailingConsumer(manifest, melding);
         using var _ = services;
         // Long enough that the first read's retry pass does not pick up the fresh failure.
-        var settings = new DeliverySettings(2, TimeSpan.FromMilliseconds(500));
+        var settings = new RetryPolicy(2, TimeSpan.FromMilliseconds(500));
         //act
         await ReadFromStream(consumer, services, settings);
         (await GetPendingEntryCount(manifest)).ShouldBe(1);
-        (await _valkeyConsumer.GetPendingMessageCountAsync(manifest)).ShouldBe(0);
+        (await _valkeyConsumer.CountDeadLettersAsync(manifest)).ShouldBe(0);
         await Task.Delay(600, TestContext.Current.CancellationToken);
         await ReadFromStream(consumer, services, settings);
         //assert
@@ -413,7 +412,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         (await GetPendingEntryCount(manifest)).ShouldBe(0);
         var entry = (
             await _testDatabase.StreamRangeAsync(
-                IConstants.Stream.DeadLetterStreamName(manifest.ConsumerName)
+                IConstants.Stream.DeadLetterQueueName(manifest.ConsumerName)
             )
         ).Single();
         entry[DeadLetterFields.OriginalId].ToString().ShouldBe(messageId);
@@ -422,7 +421,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     }
 
     [Fact]
-    public async Task ReadFromStream_WhenPendingMessageExceededMaxAttempts_DeadLettersWithoutConsuming()
+    public async Task ProcessNewAndRetries_WhenPendingMessageExceededMaxAttempts_MovesToDeadLetterQueueWithoutConsuming()
     {
         //arrange
         var manifest = CreateManifest();
@@ -444,7 +443,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         //assert
         await consumer.DidNotReceive().ConsumeMelding(Arg.Any<Melding>());
         (await GetPendingEntryCount(manifest)).ShouldBe(0);
-        (await _valkeyConsumer.GetPendingMessagesAsync(manifest))
+        (await _valkeyConsumer.GetDeadLettersAsync(manifest))
             .Values.Single()
             .ShouldBeEquivalentTo(melding);
     }
@@ -452,9 +451,9 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     private Task ReadFromStream(
         IMeldingerConsumer consumer,
         ServiceProvider services,
-        DeliverySettings settings
+        RetryPolicy settings
     ) =>
-        ReceiverListener.ReadFromStreamAndTriggerConsumer(
+        ReceiverListener.ProcessNewAndRetries(
             services.GetRequiredService<IServiceScopeFactory>(),
             consumer,
             _valkeyConsumer,

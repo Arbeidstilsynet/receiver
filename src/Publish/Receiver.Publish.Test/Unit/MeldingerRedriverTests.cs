@@ -14,7 +14,7 @@ public class MeldingerRedriverTests : IDisposable
     private readonly IValkeyConsumer _valkey = Substitute.For<IValkeyConsumer>();
     private readonly IMeldingerClient _client = Substitute.For<IMeldingerClient>();
     private readonly IMeldingerConsumer _consumer = Substitute.For<IMeldingerConsumer>();
-    private readonly Dictionary<string, Melding> _pending = [];
+    private readonly Dictionary<string, Melding> _deadLetters = [];
     private readonly ServiceProvider _services;
     private readonly MeldingerRedriver _redriver;
     private readonly ConsumerManifest _manifest = new()
@@ -29,13 +29,13 @@ public class MeldingerRedriverTests : IDisposable
     public MeldingerRedriverTests()
     {
         _consumer.ConsumerManifest.Returns(_manifest);
-        _valkey.GetPendingMessagesAsync(_manifest).Returns(_ => new(_pending));
+        _valkey.GetDeadLettersAsync(_manifest).Returns(_ => new(_deadLetters));
         _valkey
             .DeleteDeadLettersAsync(_manifest, Arg.Any<IEnumerable<string>>())
             .Returns(call =>
             {
                 var ids = call.ArgAt<IEnumerable<string>>(1).ToList();
-                return (long)ids.Count(id => _pending.Remove(id));
+                return (long)ids.Count(id => _deadLetters.Remove(id));
             });
         _services = new ServiceCollection()
             .AddMetrics()
@@ -52,21 +52,21 @@ public class MeldingerRedriverTests : IDisposable
     }
 
     [Fact]
-    public async Task RedriveSelected_ConsumesAndAcknowledgesOnlySelectedPendingMessages()
+    public async Task RedriveSelected_ConsumesAndDeletesOnlySelectedDeadLetters()
     {
-        var selected = AddPending("1-0");
-        var other = AddPending("2-0");
-        var alreadyAcknowledged = AddPending("3-0");
-        await _redriver.AcknowledgePendingMessages(["3-0"]);
+        var selected = AddDeadLetter("1-0");
+        var other = AddDeadLetter("2-0");
+        var alreadyDeleted = AddDeadLetter("3-0");
+        await _redriver.DeleteDeadLetters(["3-0"]);
         _valkey.ClearReceivedCalls();
 
-        var result = await _redriver.RedrivePendingMessages(["1-0", "1-0", "3-0", "99-0"]);
+        var result = await _redriver.RedriveDeadLetters(["1-0", "1-0", "3-0", "99-0"]);
 
         AssertResult(result, 1, 0);
-        _pending.Keys.ShouldBe(["2-0"]);
+        _deadLetters.Keys.ShouldBe(["2-0"]);
         await _consumer.Received(1).ConsumeMelding(selected);
         await _consumer.DidNotReceive().ConsumeMelding(other);
-        await _consumer.DidNotReceive().ConsumeMelding(alreadyAcknowledged);
+        await _consumer.DidNotReceive().ConsumeMelding(alreadyDeleted);
         await _valkey
             .Received(1)
             .DeleteDeadLettersAsync(
@@ -76,62 +76,62 @@ public class MeldingerRedriverTests : IDisposable
     }
 
     [Fact]
-    public async Task RedriveSelected_WithUnknownIds_DoesNotConsumeOrAcknowledge()
+    public async Task RedriveSelected_WithUnknownIds_DoesNotConsumeOrDelete()
     {
-        AddPending("1-0");
+        AddDeadLetter("1-0");
 
-        var result = await _redriver.RedrivePendingMessages(["99-0"]);
+        var result = await _redriver.RedriveDeadLetters(["99-0"]);
 
         AssertResult(result, 0, 0);
-        _pending.Count.ShouldBe(1);
+        _deadLetters.Count.ShouldBe(1);
         await AssertNoProcessing();
     }
 
     [Fact]
     public async Task RedriveSelected_WithEmptyCollection_DoesNotRedriveAll()
     {
-        AddPending("1-0");
+        AddDeadLetter("1-0");
 
-        var result = await _redriver.RedrivePendingMessages([]);
+        var result = await _redriver.RedriveDeadLetters([]);
 
         AssertResult(result, 0, 0);
-        _pending.Count.ShouldBe(1);
-        await _valkey.DidNotReceive().GetPendingMessagesAsync(Arg.Any<ConsumerManifest>());
+        _deadLetters.Count.ShouldBe(1);
+        await _valkey.DidNotReceive().GetDeadLettersAsync(Arg.Any<ConsumerManifest>());
         await AssertNoProcessing();
     }
 
     [Fact]
-    public async Task RedriveSelected_WhenConsumerFails_ReportsFailureAndLeavesMessagePending()
+    public async Task RedriveSelected_WhenConsumerFails_ReportsFailureAndKeepsDeadLetter()
     {
-        var failing = AddPending("1-0");
-        var successful = AddPending("2-0");
-        var unselected = AddPending("3-0");
+        var failing = AddDeadLetter("1-0");
+        var successful = AddDeadLetter("2-0");
+        var unselected = AddDeadLetter("3-0");
         _consumer
             .ConsumeMelding(failing)
             .Returns(Task.FromException(new InvalidOperationException("Consumer failed.")));
 
-        var result = await _redriver.RedrivePendingMessages(["1-0", "2-0"]);
+        var result = await _redriver.RedriveDeadLetters(["1-0", "2-0"]);
 
         AssertResult(result, 1, 1);
-        var error = result.RedriveExceptions.ShouldHaveSingleItem();
-        error.ValkeyMessageId.ShouldBe("1-0");
+        var error = result.Failures.ShouldHaveSingleItem();
+        error.MessageId.ShouldBe("1-0");
         error.MeldingId.ShouldBe(failing.Id);
-        error.ExceptionMessage.ShouldBe("Consumer failed.");
-        _pending.Keys.OrderBy(id => id.ToString()).ShouldBe(new string[] { "1-0", "3-0" });
+        error.Error.ShouldBe("Consumer failed.");
+        _deadLetters.Keys.OrderBy(id => id.ToString()).ShouldBe(new string[] { "1-0", "3-0" });
         await _consumer.Received(1).ConsumeMelding(successful);
         await _consumer.DidNotReceive().ConsumeMelding(unselected);
     }
 
     [Fact]
-    public async Task RedriveAll_ConsumesAndAcknowledgesAllPendingMessages()
+    public async Task RedriveAll_ConsumesAndDeletesAllDeadLetters()
     {
-        var first = AddPending("1-0");
-        var second = AddPending("2-0");
+        var first = AddDeadLetter("1-0");
+        var second = AddDeadLetter("2-0");
 
-        var result = await _redriver.RedrivePendingMessages();
+        var result = await _redriver.RedriveDeadLetters();
 
         AssertResult(result, 2, 0);
-        _pending.ShouldBeEmpty();
+        _deadLetters.ShouldBeEmpty();
         await _consumer.Received(1).ConsumeMelding(first);
         await _consumer.Received(1).ConsumeMelding(second);
     }
@@ -144,15 +144,15 @@ public class MeldingerRedriverTests : IDisposable
         _consumer.ConsumerManifest.Returns(_manifest with { AppRegistrations = [] });
 
         var result = selected
-            ? await _redriver.RedrivePendingMessages(["1-0"])
-            : await _redriver.RedrivePendingMessages();
+            ? await _redriver.RedriveDeadLetters(["1-0"])
+            : await _redriver.RedriveDeadLetters();
 
         AssertResult(result, 0, 0);
-        await _valkey.DidNotReceive().GetPendingMessagesAsync(Arg.Any<ConsumerManifest>());
+        await _valkey.DidNotReceive().GetDeadLettersAsync(Arg.Any<ConsumerManifest>());
         await AssertNoProcessing();
     }
 
-    private Melding AddPending(string id)
+    private Melding AddDeadLetter(string id)
     {
         var melding = new Melding
         {
@@ -161,7 +161,7 @@ public class MeldingerRedriverTests : IDisposable
             Source = MessageSource.Altinn,
             ReceivedAt = DateTime.UtcNow,
         };
-        _pending.Add(id, melding);
+        _deadLetters.Add(id, melding);
         _client.GetMelding(melding.Id).Returns(melding);
         return melding;
     }
@@ -170,7 +170,7 @@ public class MeldingerRedriverTests : IDisposable
     {
         result.SuccessfulCount.ShouldBe(successful);
         result.UnsuccessfulCount.ShouldBe(unsuccessful);
-        result.RedriveExceptions.Count.ShouldBe(unsuccessful);
+        result.Failures.Count.ShouldBe(unsuccessful);
     }
 
     private async Task AssertNoProcessing()

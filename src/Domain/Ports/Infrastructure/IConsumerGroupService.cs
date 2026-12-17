@@ -34,18 +34,15 @@ public interface IConsumerGroupService
     Task DeleteGroup(string consumerName, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Returns the number of messages in the consumer's dead-letter queue (0 if it does not exist).
+    /// Counts the dead letters in the consumer's dead-letter queue (0 if it does not exist).
     /// </summary>
-    Task<long> GetDeadLetterCount(
-        string consumerName,
-        CancellationToken cancellationToken = default
-    );
+    Task<long> CountDeadLetters(string consumerName, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Moves the source consumer's dead-letter queue (and its migration state) to the target consumer.
+    /// Renames the source consumer's dead-letter queue (and its migration marker) to the target consumer's name.
     /// Does nothing if the source has no dead-letter queue. Throws if the target already has one.
     /// </summary>
-    Task MoveDeadLetters(
+    Task RenameDeadLetterQueue(
         string sourceConsumerName,
         string targetConsumerName,
         CancellationToken cancellationToken = default

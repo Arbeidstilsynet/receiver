@@ -30,7 +30,7 @@ internal class DummyConsumerGroupService : IConsumerGroupService
         return Task.CompletedTask;
     }
 
-    public Task<long> GetDeadLetterCount(
+    public Task<long> CountDeadLetters(
         string consumerName,
         CancellationToken cancellationToken = default
     )
@@ -38,7 +38,7 @@ internal class DummyConsumerGroupService : IConsumerGroupService
         return Task.FromResult(0L);
     }
 
-    public Task MoveDeadLetters(
+    public Task RenameDeadLetterQueue(
         string sourceConsumerName,
         string targetConsumerName,
         CancellationToken cancellationToken = default

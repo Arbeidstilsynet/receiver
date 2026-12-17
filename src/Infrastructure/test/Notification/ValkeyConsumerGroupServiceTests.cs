@@ -156,75 +156,75 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
     public async Task DeleteGroup_RemovesDeadLettersAndMigrationMarker_EvenWithoutGroup()
     {
         // Arrange
-        await _db.StreamAddAsync(DeadLetterStream("old"), "melding", "m1");
+        await _db.StreamAddAsync(DeadLetterQueue("old"), "melding", "m1");
         await _db.StringSetAsync(MigratedKey("old"), "done");
 
         // Act
         await _sut.DeleteGroup("old", TestContext.Current.CancellationToken);
 
         // Assert
-        (await _db.KeyExistsAsync(DeadLetterStream("old"))).ShouldBeFalse();
+        (await _db.KeyExistsAsync(DeadLetterQueue("old"))).ShouldBeFalse();
         (await _db.KeyExistsAsync(MigratedKey("old"))).ShouldBeFalse();
     }
 
     [Fact]
-    public async Task GetDeadLetterCount_ReturnsDeadLetterStreamLengthOrZero()
+    public async Task CountDeadLetters_ReturnsDeadLetterQueueLengthOrZero()
     {
         // Arrange
-        await _db.StreamAddAsync(DeadLetterStream("old"), "melding", "m1");
-        await _db.StreamAddAsync(DeadLetterStream("old"), "melding", "m2");
+        await _db.StreamAddAsync(DeadLetterQueue("old"), "melding", "m1");
+        await _db.StreamAddAsync(DeadLetterQueue("old"), "melding", "m2");
 
         // Act & Assert
-        (await _sut.GetDeadLetterCount("old", TestContext.Current.CancellationToken)).ShouldBe(2);
+        (await _sut.CountDeadLetters("old", TestContext.Current.CancellationToken)).ShouldBe(2);
         (
-            await _sut.GetDeadLetterCount("never-existed", TestContext.Current.CancellationToken)
+            await _sut.CountDeadLetters("never-existed", TestContext.Current.CancellationToken)
         ).ShouldBe(0);
     }
 
     [Fact]
-    public async Task MoveDeadLetters_MovesDeadLettersAndMigrationMarker()
+    public async Task RenameDeadLetterQueue_RenamesQueueAndMigrationMarker()
     {
         // Arrange
-        var id = await _db.StreamAddAsync(DeadLetterStream("old"), "melding", "m1");
+        var id = await _db.StreamAddAsync(DeadLetterQueue("old"), "melding", "m1");
         await _db.StringSetAsync(MigratedKey("old"), "done");
 
         // Act
-        await _sut.MoveDeadLetters("old", "new", TestContext.Current.CancellationToken);
+        await _sut.RenameDeadLetterQueue("old", "new", TestContext.Current.CancellationToken);
 
         // Assert
-        (await _db.KeyExistsAsync(DeadLetterStream("old"))).ShouldBeFalse();
+        (await _db.KeyExistsAsync(DeadLetterQueue("old"))).ShouldBeFalse();
         (await _db.KeyExistsAsync(MigratedKey("old"))).ShouldBeFalse();
-        (await _db.StreamRangeAsync(DeadLetterStream("new"))).Single().Id.ShouldBe(id);
+        (await _db.StreamRangeAsync(DeadLetterQueue("new"))).Single().Id.ShouldBe(id);
         (await _db.StringGetAsync(MigratedKey("new"))).ToString().ShouldBe("done");
     }
 
     [Fact]
-    public async Task MoveDeadLetters_WhenSourceHasNoDeadLetters_DoesNothing()
+    public async Task RenameDeadLetterQueue_WhenSourceHasNoQueue_DoesNothing()
     {
         // Act
-        await _sut.MoveDeadLetters("old", "new", TestContext.Current.CancellationToken);
+        await _sut.RenameDeadLetterQueue("old", "new", TestContext.Current.CancellationToken);
 
         // Assert
-        (await _db.KeyExistsAsync(DeadLetterStream("new"))).ShouldBeFalse();
+        (await _db.KeyExistsAsync(DeadLetterQueue("new"))).ShouldBeFalse();
         (await _db.KeyExistsAsync(MigratedKey("new"))).ShouldBeFalse();
     }
 
     [Fact]
-    public async Task MoveDeadLetters_WhenTargetHasDeadLetters_ThrowsAndKeepsBoth()
+    public async Task RenameDeadLetterQueue_WhenTargetHasQueue_ThrowsAndKeepsBoth()
     {
         // Arrange
-        await _db.StreamAddAsync(DeadLetterStream("old"), "melding", "m1");
-        await _db.StreamAddAsync(DeadLetterStream("new"), "melding", "m2");
+        await _db.StreamAddAsync(DeadLetterQueue("old"), "melding", "m1");
+        await _db.StreamAddAsync(DeadLetterQueue("new"), "melding", "m2");
 
         // Act & Assert
         await Should.ThrowAsync<InvalidOperationException>(() =>
-            _sut.MoveDeadLetters("old", "new", TestContext.Current.CancellationToken)
+            _sut.RenameDeadLetterQueue("old", "new", TestContext.Current.CancellationToken)
         );
-        (await _db.StreamLengthAsync(DeadLetterStream("old"))).ShouldBe(1);
-        (await _db.StreamLengthAsync(DeadLetterStream("new"))).ShouldBe(1);
+        (await _db.StreamLengthAsync(DeadLetterQueue("old"))).ShouldBe(1);
+        (await _db.StreamLengthAsync(DeadLetterQueue("new"))).ShouldBe(1);
     }
 
-    private string DeadLetterStream(string consumerName) => $"{{{_streamName}}}:dlq:{consumerName}";
+    private string DeadLetterQueue(string consumerName) => $"{{{_streamName}}}:dlq:{consumerName}";
 
     private string MigratedKey(string consumerName) =>
         $"{{{_streamName}}}:dlq-migrated:{consumerName}";

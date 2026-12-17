@@ -21,7 +21,7 @@ internal class ValkeyConsumer : IValkeyConsumer
         _valkeyConnection = valkeyConnection;
     }
 
-    public async Task<Dictionary<MessageId, Melding>> GetNotificationsAsync(
+    public async Task<Dictionary<MessageId, Melding>> ReadNewAsync(
         ConsumerManifest consumerManifest
     )
     {
@@ -43,10 +43,10 @@ internal class ValkeyConsumer : IValkeyConsumer
         return await FilterAndAcknowledgeUnusable(db, consumerManifest, results);
     }
 
-    public async Task<ReclaimedMessages> ReclaimPendingMessagesAsync(
+    public async Task<RetryBatch> ClaimRetriesAsync(
         ConsumerManifest consumerManifest,
         TimeSpan minIdle,
-        MessageId startId
+        MessageId cursor
     )
     {
         var groupName = GetGroupName(consumerManifest);
@@ -58,7 +58,7 @@ internal class ValkeyConsumer : IValkeyConsumer
                 groupName,
                 DefaultConsumerName,
                 (long)minIdle.TotalMilliseconds,
-                startId,
+                cursor,
                 ReclaimPageSize
             )
         );
@@ -87,23 +87,23 @@ internal class ValkeyConsumer : IValkeyConsumer
         {
             Messages = messages,
             DeliveryCounts = deliveryCounts,
-            NextStartId = result.NextStartId.IsNull
+            NextCursor = result.NextStartId.IsNull
                 ? StreamIds.Start
                 : result.NextStartId.ToString(),
         };
     }
 
-    public async Task DeadLetterAsync(
+    public async Task MoveToDeadLetterQueueAsync(
         ConsumerManifest consumerManifest,
         IReadOnlyCollection<DeadLetter> deadLetters
     )
     {
         var groupName = GetGroupName(consumerManifest);
         var db = await _valkeyConnection.GetDatabaseAsync();
-        await DeadLetter(db, groupName, deadLetters);
+        await MoveToDeadLetterQueue(db, groupName, deadLetters);
     }
 
-    public async Task<int> MigratePendingToDeadLetterAsync(
+    public async Task<int> MigrateLegacyPendingAsync(
         ConsumerManifest consumerManifest,
         TimeSpan minIdle
     )
@@ -112,9 +112,9 @@ internal class ValkeyConsumer : IValkeyConsumer
         var db = await _valkeyConnection.GetDatabaseAsync();
         await db.EnsureConsumerGroupExists(StreamName, groupName);
 
-        var marker = IConstants.Stream.DeadLetterMigratedKey(groupName);
-        var isFirstMigration = await ValkeyCommandTracing.Trace("SET", marker, () =>
-            db.StringSetAsync(marker, DateTime.UtcNow.ToString("O"), null, When.NotExists)
+        var migratedKey = IConstants.Stream.DeadLetterQueueMigratedKey(groupName);
+        var isFirstMigration = await ValkeyCommandTracing.Trace("SET", migratedKey, () =>
+            db.StringSetAsync(migratedKey, DateTime.UtcNow.ToString("O"), null, When.NotExists)
         );
         if (!isFirstMigration)
         {
@@ -139,7 +139,12 @@ internal class ValkeyConsumer : IValkeyConsumer
                 .ToList();
             if (idle.Count > 0)
             {
-                moved += await MigrateToDeadLetter(db, consumerManifest, idle, minIdle);
+                moved += await MoveLegacyPendingToDeadLetterQueue(
+                    db,
+                    consumerManifest,
+                    idle,
+                    minIdle
+                );
             }
             if (page.Length < PageSize)
             {
@@ -149,27 +154,25 @@ internal class ValkeyConsumer : IValkeyConsumer
         }
 
         _logger.LogInformation(
-            "Moved {Count} pending messages to the dead-letter stream of consumer {ConsumerName}",
+            "Moved {Count} pending meldinger to the dead-letter queue of consumer {ConsumerName}",
             moved,
             groupName
         );
         return moved;
     }
 
-    public async Task<Dictionary<MessageId, Melding>> GetPendingMessagesAsync(
+    public async Task<Dictionary<MessageId, Melding>> GetDeadLettersAsync(
         ConsumerManifest consumerManifest
     )
     {
-        var deadLetterStream = IConstants.Stream.DeadLetterStreamName(
-            GetGroupName(consumerManifest)
-        );
+        var deadLetterQueue = IConstants.Stream.DeadLetterQueueName(GetGroupName(consumerManifest));
         var db = await _valkeyConnection.GetDatabaseAsync();
         var deadLetters = new Dictionary<MessageId, Melding>();
         ValkeyValue minId = "-";
         while (true)
         {
-            var page = await ValkeyCommandTracing.Trace("XRANGE", deadLetterStream, () =>
-                db.StreamRangeAsync(deadLetterStream, minId, null, PageSize)
+            var page = await ValkeyCommandTracing.Trace("XRANGE", deadLetterQueue, () =>
+                db.StreamRangeAsync(deadLetterQueue, minId, null, PageSize)
             );
             foreach (var entry in page)
             {
@@ -186,32 +189,28 @@ internal class ValkeyConsumer : IValkeyConsumer
         }
     }
 
-    public async Task<long> GetPendingMessageCountAsync(ConsumerManifest consumerManifest)
+    public async Task<long> CountDeadLettersAsync(ConsumerManifest consumerManifest)
     {
-        var deadLetterStream = IConstants.Stream.DeadLetterStreamName(
-            GetGroupName(consumerManifest)
-        );
+        var deadLetterQueue = IConstants.Stream.DeadLetterQueueName(GetGroupName(consumerManifest));
         var db = await _valkeyConnection.GetDatabaseAsync();
         // Not traced: this runs on every metrics collection without a parent trace.
-        return await db.StreamLengthAsync(deadLetterStream);
+        return await db.StreamLengthAsync(deadLetterQueue);
     }
 
     public async Task<long> DeleteDeadLettersAsync(
         ConsumerManifest consumerManifest,
-        IEnumerable<MessageId> messageIds
+        IEnumerable<MessageId> deadLetterIds
     )
     {
-        var deadLetterStream = IConstants.Stream.DeadLetterStreamName(
-            GetGroupName(consumerManifest)
-        );
-        var ids = messageIds.Distinct().Select(id => (ValkeyValue)id).ToArray();
+        var deadLetterQueue = IConstants.Stream.DeadLetterQueueName(GetGroupName(consumerManifest));
+        var ids = deadLetterIds.Distinct().Select(id => (ValkeyValue)id).ToArray();
         if (ids.Length == 0)
         {
             return 0;
         }
         var db = await _valkeyConnection.GetDatabaseAsync();
-        return await ValkeyCommandTracing.Trace("XDEL", deadLetterStream, () =>
-            db.StreamDeleteAsync(deadLetterStream, ids)
+        return await ValkeyCommandTracing.Trace("XDEL", deadLetterQueue, () =>
+            db.StreamDeleteAsync(deadLetterQueue, ids)
         );
     }
 
@@ -281,7 +280,7 @@ internal class ValkeyConsumer : IValkeyConsumer
         return matchedEntries;
     }
 
-    private async Task<int> MigrateToDeadLetter(
+    private async Task<int> MoveLegacyPendingToDeadLetterQueue(
         IDatabase db,
         ConsumerManifest consumerManifest,
         List<StreamPendingMessageInfo> pending,
@@ -319,11 +318,11 @@ internal class ValkeyConsumer : IValkeyConsumer
                     "Moved from the pending entries list when upgrading to the dead-letter queue.",
             })
             .ToList();
-        await DeadLetter(db, groupName, deadLetters);
+        await MoveToDeadLetterQueue(db, groupName, deadLetters);
         return deadLetters.Count;
     }
 
-    private static async Task DeadLetter(
+    private static async Task MoveToDeadLetterQueue(
         IDatabase db,
         string groupName,
         IReadOnlyCollection<DeadLetter> deadLetters
@@ -334,12 +333,12 @@ internal class ValkeyConsumer : IValkeyConsumer
             return;
         }
 
-        var deadLetterStream = IConstants.Stream.DeadLetterStreamName(groupName);
+        var deadLetterQueue = IConstants.Stream.DeadLetterQueueName(groupName);
         var failedAt = DateTime.UtcNow.ToString("O");
         var transaction = db.CreateTransaction();
         var commands = deadLetters
             .Select(d =>
-                (Task)transaction.StreamAddAsync(deadLetterStream, d.ToStreamEntry(failedAt))
+                (Task)transaction.StreamAddAsync(deadLetterQueue, d.ToStreamEntry(failedAt))
             )
             .Append(
                 transaction.StreamAcknowledgeAsync(
@@ -350,13 +349,13 @@ internal class ValkeyConsumer : IValkeyConsumer
             )
             .ToList();
 
-        var committed = await ValkeyCommandTracing.Trace("MULTI", deadLetterStream, () =>
+        var committed = await ValkeyCommandTracing.Trace("MULTI", deadLetterQueue, () =>
             transaction.ExecuteAsync()
         );
         if (!committed)
         {
             throw new InvalidOperationException(
-                $"Could not move {deadLetters.Count} messages to {deadLetterStream}."
+                $"Could not move {deadLetters.Count} messages to {deadLetterQueue}."
             );
         }
         await Task.WhenAll(commands);

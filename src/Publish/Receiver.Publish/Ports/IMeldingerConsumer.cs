@@ -38,13 +38,13 @@ public interface IMeldingerConsumer
     /// retried. Must exceed the worst-case duration of <see cref="ConsumeMelding"/>, otherwise a
     /// melding can be processed twice. If null, the default is used (120 000 = 2 minutes).
     /// </summary>
-    public int? RetryMinIdleTime => null;
+    public int? RetryAfterMilliseconds => null;
 
     /// <summary>
     /// Called when a <see cref="Melding"/> are available for this consumer.
     /// Throws an exception when a message could not be consumed.
     /// If an exception is thrown, the message is retried up to <see cref="MaxDeliveryAttempts"/> times
-    /// and then moved to the dead-letter queue, from where it can be re-driven.
+    /// and then moved to the dead-letter queue, from where it can be redriven with <see cref="IMeldingerRedriver"/>.
     /// </summary>
     /// <param name="newMelding">A thus far unhandled <see cref="Melding"/>.</param>
     /// <returns>A <see cref="Task"/> representing the asynchronous operation.</returns>

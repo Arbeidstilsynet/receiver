@@ -14,102 +14,96 @@ internal class MeldingerRedriver(
     ILogger<MeldingerRedriver> logger
 ) : IMeldingerRedriver
 {
-    public async Task<long> AcknowledgePendingMessages(List<string> messageIds)
-    {
-        if (meldingerConsumer.ConsumerManifest.AppRegistrations is not { Count: > 0 })
-        {
-            return 0;
-        }
-
-        if (messageIds.Count == 0)
-        {
-            return 0;
-        }
-
-        return await valkeyConsumer.DeleteDeadLettersAsync(
-            meldingerConsumer.ConsumerManifest,
-            messageIds
-        );
-    }
-
-    public async Task<Dictionary<string, Melding>> GetPendingMessages()
+    public async Task<Dictionary<string, Melding>> GetDeadLetters()
     {
         if (meldingerConsumer.ConsumerManifest.AppRegistrations is not { Count: > 0 })
         {
             return new Dictionary<string, Melding>();
         }
 
-        var pending = await valkeyConsumer.GetPendingMessagesAsync(
-            meldingerConsumer.ConsumerManifest
-        );
-        return pending;
+        return await valkeyConsumer.GetDeadLettersAsync(meldingerConsumer.ConsumerManifest);
     }
 
-    public Task<RedriveResult> RedrivePendingMessages() => RedrivePendingMessagesCore(null);
+    public Task<RedriveResult> RedriveDeadLetters() => Redrive(null);
 
-    public Task<RedriveResult> RedrivePendingMessages(IReadOnlyCollection<string> messageIds)
+    public Task<RedriveResult> RedriveDeadLetters(IReadOnlyCollection<string> deadLetterIds)
     {
-        ArgumentNullException.ThrowIfNull(messageIds);
-        return RedrivePendingMessagesCore(messageIds);
+        ArgumentNullException.ThrowIfNull(deadLetterIds);
+        return Redrive(deadLetterIds);
     }
 
-    private async Task<RedriveResult> RedrivePendingMessagesCore(
-        IReadOnlyCollection<MessageId>? messageIds
-    )
+    public async Task<long> DeleteDeadLetters(IReadOnlyCollection<string> deadLetterIds)
+    {
+        ArgumentNullException.ThrowIfNull(deadLetterIds);
+        if (
+            meldingerConsumer.ConsumerManifest.AppRegistrations is not { Count: > 0 }
+            || deadLetterIds.Count == 0
+        )
+        {
+            return 0;
+        }
+
+        return await valkeyConsumer.DeleteDeadLettersAsync(
+            meldingerConsumer.ConsumerManifest,
+            deadLetterIds
+        );
+    }
+
+    /// <param name="deadLetterIds">The dead letters to redrive, or null for all of them.</param>
+    private async Task<RedriveResult> Redrive(IReadOnlyCollection<MessageId>? deadLetterIds)
     {
         if (
             meldingerConsumer.ConsumerManifest.AppRegistrations is not { Count: > 0 }
-            || messageIds is { Count: 0 }
+            || deadLetterIds is { Count: 0 }
         )
         {
-            logger.LogInformation("No dead-lettered messages to redrive.");
+            logger.LogInformation("No dead letters to redrive.");
             return new()
             {
                 SuccessfulCount = 0,
                 UnsuccessfulCount = 0,
-                RedriveExceptions = new(),
+                Failures = [],
             };
         }
 
-        var pendingMessages = await valkeyConsumer.GetPendingMessagesAsync(
+        var deadLetters = await valkeyConsumer.GetDeadLettersAsync(
             meldingerConsumer.ConsumerManifest
         );
 
-        if (messageIds is not null)
+        if (deadLetterIds is not null)
         {
-            var selectedIds = messageIds.ToHashSet();
-            pendingMessages = pendingMessages
+            var selectedIds = deadLetterIds.ToHashSet();
+            deadLetters = deadLetters
                 .Where(kvp => selectedIds.Contains(kvp.Key))
                 .ToDictionary(kvp => kvp.Key, kvp => kvp.Value);
         }
 
-        var (successfulMessages, unsuccessfulMessages) =
-            await meldingerConsumer.ConsumeNotifications(
-                serviceScopeFactory,
-                pendingMessages,
-                apiMeters,
-                logger,
-                true
-            );
+        var (successful, failures) = await meldingerConsumer.ConsumeMeldinger(
+            serviceScopeFactory,
+            deadLetters,
+            apiMeters,
+            logger,
+            true
+        );
 
-        if (successfulMessages.Count != 0)
+        if (successful.Count != 0)
         {
             _ = await valkeyConsumer.DeleteDeadLettersAsync(
                 meldingerConsumer.ConsumerManifest,
-                successfulMessages
+                successful
             );
 
             logger.LogInformation(
-                "Redrove {Count} dead-lettered messages for consumer {ConsumerName}",
-                successfulMessages.Count,
+                "Redrove {Count} dead letters for consumer {ConsumerName}",
+                successful.Count,
                 meldingerConsumer.ConsumerManifest.ConsumerName
             );
         }
         return new()
         {
-            SuccessfulCount = successfulMessages.Count,
-            UnsuccessfulCount = unsuccessfulMessages.Count,
-            RedriveExceptions = unsuccessfulMessages,
+            SuccessfulCount = successful.Count,
+            UnsuccessfulCount = failures.Count,
+            Failures = failures,
         };
     }
 }

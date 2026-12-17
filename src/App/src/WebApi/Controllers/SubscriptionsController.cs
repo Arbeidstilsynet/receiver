@@ -32,11 +32,11 @@ public class SubscriptionsController(
     /// Altinn subscriptions are only removed for apps no other consumer is registered for.
     /// </summary>
     /// <param name="consumerName">The consumer to delete.</param>
-    /// <param name="force">Delete even if the consumer has unacknowledged or dead-lettered messages.</param>
+    /// <param name="force">Delete even if the consumer has unacknowledged messages or dead letters.</param>
     /// <param name="cancellationToken"></param>
     /// <response code="204">The consumer was deleted.</response>
     /// <response code="404">No consumer with the given name exists.</response>
-    /// <response code="409">The consumer has unacknowledged or dead-lettered messages.</response>
+    /// <response code="409">The consumer has unacknowledged messages or dead letters.</response>
     [HttpDelete("{consumerName}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]

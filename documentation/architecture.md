@@ -44,10 +44,10 @@ Each consumer also has its own **dead-letter queue (DLQ)**, the stream
 meldinger stay pending in the consumer group and are retried with `XAUTOCLAIM` once they have been
 idle for the retry delay (default 2 min). After the last attempt (default 3) the client moves them to the
 DLQ in one `MULTI` transaction (`XADD` to the DLQ + `XACK` on the main stream), so the consumer group's
-pending entries list only holds in-flight work. The redrive endpoints of the client read from and delete
-from the DLQ. The `{meldinger-receiver}` hash tag keeps the DLQ in the same cluster slot as the main stream.
+pending entries list only holds in-flight work. The client's `IMeldingerRedriver` and `/dead-letters`
+endpoints list, redrive and delete dead letters (entries in the DLQ). The `{meldinger-receiver}` hash tag keeps the DLQ in the same cluster slot as the main stream.
 The marker key `{meldinger-receiver}:dlq-migrated:<ConsumerName>` records that the one-time move of
-pending entries from 1.x clients into the DLQ has been done.
+pending meldinger from 1.x clients to the DLQ has been done.
 
 - `DELETE /subscriptions/{consumerName}?force=false` removes the registration and the consumer group,
   together with its DLQ and migration marker, and returns `204 No Content`. It returns `404` when none of the
@@ -56,7 +56,7 @@ pending entries from 1.x clients into the DLQ has been done.
   when no other consumer still registers the same app.
 - `POST /subscriptions/{consumerName}/rename` with `{ "newConsumerName": "..." }` moves the registration
   to the new name, copies the consumer group state (read position and pending messages) and renames the DLQ
-  and migration marker, so the consumer neither replays history nor loses messages. DLQ entries keep their IDs.
+  and migration marker, so the consumer neither replays history nor loses messages. Dead letters keep their IDs.
   Then the old group is removed. It returns the
   updated `ConsumerManifest`, `400` for an invalid name, `404` for an unknown consumer, and `409` when
   the new name is already in use (registration, group or non-empty DLQ). Altinn subscriptions are not touched.

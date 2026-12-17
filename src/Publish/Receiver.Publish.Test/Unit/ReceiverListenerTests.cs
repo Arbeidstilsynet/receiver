@@ -74,7 +74,7 @@ public class ReceiverListenerTests
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         valkey
-            .GetNotificationsAsync(Arg.Any<ConsumerManifest>())
+            .ReadNewAsync(Arg.Any<ConsumerManifest>())
             .Returns(_ =>
             {
                 startedListening.TrySetResult();
@@ -120,7 +120,7 @@ public class ReceiverListenerTests
 
         //assert
         listener.ExecuteTask!.IsCompletedSuccessfully.ShouldBeTrue();
-        await valkey.DidNotReceive().GetNotificationsAsync(Arg.Any<ConsumerManifest>());
+        await valkey.DidNotReceive().ReadNewAsync(Arg.Any<ConsumerManifest>());
     }
 
     private static ReceiverListener CreateListener(ServiceProvider provider) =>
@@ -151,17 +151,13 @@ public class ReceiverListenerTests
         );
 
         valkey
-            .ReclaimPendingMessagesAsync(
-                Arg.Any<ConsumerManifest>(),
-                Arg.Any<TimeSpan>(),
-                Arg.Any<string>()
-            )
+            .ClaimRetriesAsync(Arg.Any<ConsumerManifest>(), Arg.Any<TimeSpan>(), Arg.Any<string>())
             .Returns(
-                new ReclaimedMessages
+                new RetryBatch
                 {
                     Messages = [],
                     DeliveryCounts = [],
-                    NextStartId = StreamIds.Start,
+                    NextCursor = StreamIds.Start,
                 }
             );
 

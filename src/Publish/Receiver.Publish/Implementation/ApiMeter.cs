@@ -17,7 +17,7 @@ internal class ApiMeters
 
     private readonly Counter<int> _meldingRetriedCounter;
 
-    private readonly Counter<int> _meldingDeadLetteredCounter;
+    private readonly Counter<int> _meldingMovedToDeadLetterQueueCounter;
 
     public ApiMeters(IMeterFactory meterFactory)
     {
@@ -28,7 +28,7 @@ internal class ApiMeters
             "Counts the number of retried deliveries of failed meldinger"
         );
 
-        _meldingDeadLetteredCounter = _meter.CreateCounter<int>(
+        _meldingMovedToDeadLetterQueueCounter = _meter.CreateCounter<int>(
             "meldinger_consumer_melding_dead_lettered_count",
             "meldinger",
             "Counts the number of meldinger moved to the dead-letter queue"
@@ -78,9 +78,9 @@ internal class ApiMeters
         );
     }
 
-    public void MeldingDeadLettered(Melding melding, string reason)
+    public void MeldingMovedToDeadLetterQueue(Melding melding, string reason)
     {
-        _meldingDeadLetteredCounter.Add(
+        _meldingMovedToDeadLetterQueueCounter.Add(
             1,
             new KeyValuePair<string, object?>("source", melding.Source),
             new KeyValuePair<string, object?>("appId", melding.ApplicationId),

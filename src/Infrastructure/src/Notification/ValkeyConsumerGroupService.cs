@@ -194,8 +194,8 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         var db = await GetDatabase(cancellationToken);
         ValkeyKey[] deadLetterKeys =
         [
-            DeadLetterStreamName(consumerName),
-            DeadLetterMigratedKey(consumerName),
+            DeadLetterQueueName(consumerName),
+            DeadLetterQueueMigratedKey(consumerName),
         ];
         var deletedDeadLetterKeys = await ValkeyCommandTracing.Trace("DEL", deadLetterKeys[0], () =>
             db.KeyDeleteAsync(deadLetterKeys)
@@ -222,27 +222,27 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         );
     }
 
-    public async Task<long> GetDeadLetterCount(
+    public async Task<long> CountDeadLetters(
         string consumerName,
         CancellationToken cancellationToken = default
     )
     {
         var db = await GetDatabase(cancellationToken);
-        var deadLetterStream = DeadLetterStreamName(consumerName);
-        return await ValkeyCommandTracing.Trace("XLEN", deadLetterStream, () =>
-            db.StreamLengthAsync(deadLetterStream)
+        var deadLetterQueue = DeadLetterQueueName(consumerName);
+        return await ValkeyCommandTracing.Trace("XLEN", deadLetterQueue, () =>
+            db.StreamLengthAsync(deadLetterQueue)
         );
     }
 
-    public async Task MoveDeadLetters(
+    public async Task RenameDeadLetterQueue(
         string sourceConsumerName,
         string targetConsumerName,
         CancellationToken cancellationToken = default
     )
     {
         var db = await GetDatabase(cancellationToken);
-        var source = DeadLetterStreamName(sourceConsumerName);
-        var target = DeadLetterStreamName(targetConsumerName);
+        var source = DeadLetterQueueName(sourceConsumerName);
+        var target = DeadLetterQueueName(targetConsumerName);
         if (await KeyExists(db, source))
         {
             if (
@@ -251,21 +251,21 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
                 )
             )
             {
-                throw new InvalidOperationException($"Dead-letter stream {target} already exists.");
+                throw new InvalidOperationException($"Dead-letter queue {target} already exists.");
             }
             _logger.LogInformation(
-                "Moved the dead-letter queue of consumer {SourceConsumerGroup} to {TargetConsumerGroup}",
+                "Renamed the dead-letter queue of consumer {SourceConsumerGroup} to {TargetConsumerGroup}",
                 sourceConsumerName,
                 targetConsumerName
             );
         }
 
-        var sourceMarker = DeadLetterMigratedKey(sourceConsumerName);
-        if (await KeyExists(db, sourceMarker))
+        var sourceMigratedKey = DeadLetterQueueMigratedKey(sourceConsumerName);
+        if (await KeyExists(db, sourceMigratedKey))
         {
-            var targetMarker = DeadLetterMigratedKey(targetConsumerName);
-            await ValkeyCommandTracing.Trace("RENAME", sourceMarker, () =>
-                db.KeyRenameAsync(sourceMarker, targetMarker)
+            var targetMigratedKey = DeadLetterQueueMigratedKey(targetConsumerName);
+            await ValkeyCommandTracing.Trace("RENAME", sourceMigratedKey, () =>
+                db.KeyRenameAsync(sourceMigratedKey, targetMigratedKey)
             );
         }
     }
@@ -273,12 +273,12 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
     private static Task<bool> KeyExists(IDatabase db, string key) =>
         ValkeyCommandTracing.Trace("EXISTS", key, () => db.KeyExistsAsync(key));
 
-    // Must match IConstants.Stream.DeadLetterStreamName / DeadLetterMigratedKey in the
+    // Must match IConstants.Stream.DeadLetterQueueName / DeadLetterQueueMigratedKey in the
     // Arbeidstilsynet.Receiver NuGet package. The hash tag keeps them in the stream's cluster slot.
-    private string DeadLetterStreamName(string consumerName) =>
+    private string DeadLetterQueueName(string consumerName) =>
         $"{{{_streamName}}}:dlq:{consumerName}";
 
-    private string DeadLetterMigratedKey(string consumerName) =>
+    private string DeadLetterQueueMigratedKey(string consumerName) =>
         $"{{{_streamName}}}:dlq-migrated:{consumerName}";
 
     private async Task<HashSet<string>> GetPendingIds(IDatabase db, string consumerName)
