@@ -243,29 +243,59 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         var db = await GetDatabase(cancellationToken);
         var source = DeadLetterQueueName(sourceConsumerName);
         var target = DeadLetterQueueName(targetConsumerName);
-        if (await KeyExists(db, source))
+        var sourceMigratedKey = DeadLetterQueueMigratedKey(sourceConsumerName);
+        var targetMigratedKey = DeadLetterQueueMigratedKey(targetConsumerName);
+
+        var hasQueue = await KeyExists(db, source);
+        var hasMarker = await KeyExists(db, sourceMigratedKey);
+        if (!hasQueue && !hasMarker)
         {
-            if (
-                !await ValkeyCommandTracing.Trace("RENAMENX", source, () =>
-                    db.KeyRenameAsync(source, target, When.NotExists)
-                )
-            )
-            {
-                throw new InvalidOperationException($"Dead-letter queue {target} already exists.");
-            }
+            return;
+        }
+        if (hasQueue && await KeyExists(db, target))
+        {
+            throw new InvalidOperationException($"Dead-letter queue {target} already exists.");
+        }
+
+        // The queue and its migration marker move in one transaction, so a failure can never leave the
+        // queue moved without its marker. The conditions abort it if any key changed since the checks.
+        var transaction = db.CreateTransaction();
+        transaction.AddCondition(
+            hasQueue ? Condition.KeyExists(source) : Condition.KeyNotExists(source)
+        );
+        transaction.AddCondition(
+            hasMarker
+                ? Condition.KeyExists(sourceMigratedKey)
+                : Condition.KeyNotExists(sourceMigratedKey)
+        );
+        var commands = new List<Task>();
+        if (hasQueue)
+        {
+            transaction.AddCondition(Condition.KeyNotExists(target));
+            commands.Add(transaction.KeyRenameAsync(source, target));
+        }
+        if (hasMarker)
+        {
+            commands.Add(transaction.KeyRenameAsync(sourceMigratedKey, targetMigratedKey));
+        }
+
+        var committed = await ValkeyCommandTracing.Trace("MULTI", source, () =>
+            transaction.ExecuteAsync()
+        );
+        if (!committed)
+        {
+            throw new InvalidOperationException(
+                $"Dead-letter queue {source} changed while it was being renamed; nothing was moved."
+            );
+        }
+        await Task.WhenAll(commands);
+
+        if (hasQueue)
+        {
             _logger.LogInformation(
                 "Renamed the dead-letter queue of consumer {SourceConsumerGroup} to {TargetConsumerGroup}",
                 sourceConsumerName,
                 targetConsumerName
-            );
-        }
-
-        var sourceMigratedKey = DeadLetterQueueMigratedKey(sourceConsumerName);
-        if (await KeyExists(db, sourceMigratedKey))
-        {
-            var targetMigratedKey = DeadLetterQueueMigratedKey(targetConsumerName);
-            await ValkeyCommandTracing.Trace("RENAME", sourceMigratedKey, () =>
-                db.KeyRenameAsync(sourceMigratedKey, targetMigratedKey)
             );
         }
     }

@@ -215,6 +215,7 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
         // Arrange
         await _db.StreamAddAsync(DeadLetterQueue("old"), "melding", "m1");
         await _db.StreamAddAsync(DeadLetterQueue("new"), "melding", "m2");
+        await _db.StringSetAsync(MigratedKey("old"), "done");
 
         // Act & Assert
         await Should.ThrowAsync<InvalidOperationException>(() =>
@@ -222,6 +223,8 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
         );
         (await _db.StreamLengthAsync(DeadLetterQueue("old"))).ShouldBe(1);
         (await _db.StreamLengthAsync(DeadLetterQueue("new"))).ShouldBe(1);
+        (await _db.KeyExistsAsync(MigratedKey("old"))).ShouldBeTrue();
+        (await _db.KeyExistsAsync(MigratedKey("new"))).ShouldBeFalse();
     }
 
     private string DeadLetterQueue(string consumerName) => $"{{{_streamName}}}:dlq:{consumerName}";
