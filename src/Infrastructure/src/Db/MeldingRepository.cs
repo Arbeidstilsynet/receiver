@@ -3,7 +3,9 @@ using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure.Dto;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db.Model;
 using MapsterMapper;
+using Medallion.Threading.Postgres;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db;
@@ -33,9 +35,10 @@ internal class MeldingRepository : IMeldingRepository
         await using var transaction = await _dbContext.Database.BeginTransactionAsync(
             cancellationToken
         );
-        await _dbContext.Database.ExecuteSqlAsync(
-            $"SELECT pg_advisory_xact_lock(hashtextextended({meldingEntity.Id.ToString()}, 0))",
-            cancellationToken
+        await PostgresDistributedLock.AcquireWithTransactionAsync(
+            new PostgresAdvisoryLockKey(meldingEntity.Id.ToString(), allowHashing: true),
+            transaction.GetDbTransaction(),
+            cancellationToken: cancellationToken
         );
         if (await _dbContext.Meldinger.AnyAsync(m => m.Id == meldingEntity.Id, cancellationToken))
         {
