@@ -30,7 +30,7 @@ RUN dotnet publish ./App/src/App.csproj -c Release -f net11.0 -o /app --no-resto
 
 # final stage/image
 # Distroless, non-root by default. The -extra variant includes tzdata (RecoveryJob is scheduled in Europe/Oslo).
-FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled-extra@sha256:d593c0a912867bbc887bc558ac2dce9bee7d78a37d9be693bec77e45a8a00d33
+FROM mcr.microsoft.com/dotnet/aspnet:11.0.1-resolute-chiseled-extra@sha256:62902a8f21a98ade71a906ba685357939da9c385528ca7b36a3708f04e676e7f
 WORKDIR /app
 COPY --from=build /app ./
 ENTRYPOINT ["dotnet", "MeldingerReceiver.App.dll"]
