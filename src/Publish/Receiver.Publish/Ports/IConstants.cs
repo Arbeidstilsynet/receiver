@@ -35,6 +35,13 @@ public interface IConstants
         /// <param name="consumerName">The consumer (group) name.</param>
         public static string DeadLetterQueueMigratedKey(string consumerName) =>
             $"{{{StreamName}}}:dlq-migrated:{consumerName}";
+
+        /// <summary>
+        /// Returns the key of the lock that prevents concurrent redrives of the consumer's dead letters.
+        /// </summary>
+        /// <param name="consumerName">The consumer (group) name.</param>
+        public static string RedriveLockKey(string consumerName) =>
+            $"{{{StreamName}}}:redrive-lock:{consumerName}";
     }
 
     /// <summary>

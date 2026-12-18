@@ -31,6 +31,12 @@ public class MeldingerRedriverTests : IDisposable
         _consumer.ConsumerManifest.Returns(_manifest);
         _valkey.GetDeadLettersAsync(_manifest).Returns(_ => new(_deadLetters));
         _valkey
+            .TryAcquireRedriveLockAsync(_manifest, Arg.Any<string>(), Arg.Any<TimeSpan>())
+            .Returns(true);
+        _valkey
+            .RenewRedriveLockAsync(_manifest, Arg.Any<string>(), Arg.Any<TimeSpan>())
+            .Returns(true);
+        _valkey
             .DeleteDeadLettersAsync(_manifest, Arg.Any<IEnumerable<string>>())
             .Returns(call =>
             {
@@ -134,6 +140,67 @@ public class MeldingerRedriverTests : IDisposable
         _deadLetters.ShouldBeEmpty();
         await _consumer.Received(1).ConsumeMelding(first);
         await _consumer.Received(1).ConsumeMelding(second);
+    }
+
+    [Fact]
+    public async Task Redrive_WhenLockIsLostBeforeDeleting_KeepsConsumedDeadLetters()
+    {
+        var consumed = AddDeadLetter("1-0");
+        _valkey
+            .RenewRedriveLockAsync(_manifest, Arg.Any<string>(), Arg.Any<TimeSpan>())
+            .Returns(false);
+
+        var result = await _redriver.RedriveDeadLetters();
+
+        AssertResult(result, 0, 1);
+        result.Failures.ShouldHaveSingleItem().MeldingId.ShouldBe(consumed.Id);
+        _deadLetters.Keys.ShouldBe(["1-0"]);
+        await _consumer.Received(1).ConsumeMelding(consumed);
+        await _valkey
+            .DidNotReceive()
+            .DeleteDeadLettersAsync(Arg.Any<ConsumerManifest>(), Arg.Any<IEnumerable<string>>());
+    }
+
+    [Fact]
+    public async Task Redrive_WhenLockIsLostWhileConsuming_StopsConsuming()
+    {
+        var slow = AddDeadLetter("1-0");
+        var notStarted = AddDeadLetter("2-0");
+        _valkey
+            .RenewRedriveLockAsync(_manifest, Arg.Any<string>(), Arg.Any<TimeSpan>())
+            .Returns(false);
+        _consumer.ConsumeMelding(slow).Returns(_ => Task.Delay(TimeSpan.FromMilliseconds(500)));
+        var redriver = new MeldingerRedriver(
+            _services.GetRequiredService<IServiceScopeFactory>(),
+            _valkey,
+            _consumer,
+            _services.GetRequiredService<ApiMeters>(),
+            NullLogger<MeldingerRedriver>.Instance
+        )
+        {
+            LockExpiry = TimeSpan.FromMilliseconds(30),
+        };
+
+        var result = await redriver.RedriveDeadLetters();
+
+        AssertResult(result, 0, 2);
+        _deadLetters.Count.ShouldBe(2);
+        await _consumer.Received(1).ConsumeMelding(slow);
+        await _consumer.DidNotReceive().ConsumeMelding(notStarted);
+    }
+
+    [Fact]
+    public async Task Redrive_WhenReleasingTheLockFails_ReturnsTheResult()
+    {
+        AddDeadLetter("1-0");
+        _valkey
+            .ReleaseRedriveLockAsync(_manifest, Arg.Any<string>())
+            .Returns(Task.FromException(new InvalidOperationException("valkey unavailable")));
+
+        var result = await _redriver.RedriveDeadLetters();
+
+        AssertResult(result, 1, 0);
+        _deadLetters.ShouldBeEmpty();
     }
 
     [Theory]

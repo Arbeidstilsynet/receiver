@@ -113,8 +113,11 @@ public static class DependencyInjection
         services.AddScoped<IAltinnRecoveryService, AltinnRecoveryService>();
         services.AddScoped<ISubscriptionsRepository, SubscriptionsRepository>();
         services.AddScoped<IDatabaseMigrationService, DatabaseMigrationService>();
-        services.AddScoped<IPostMeldingPersistedAction, AltinnCompletionAction>();
+        services.AddScoped<IDistributedLock, PostgresAdvisoryLock>();
+        // Notify before completing the Altinn instance: a melding whose notification failed stays non-completed,
+        // so the recovery job processes it again.
         services.AddScoped<IPostMeldingPersistedAction, NotificationTriggerAction>();
+        services.AddScoped<IPostMeldingPersistedAction, AltinnCompletionAction>();
         services.AddSingleton(Options.Create(infrastructureConfiguration));
         if (
             !string.IsNullOrEmpty(infrastructureConfiguration.ValkeyConfiguration?.ConnectionString)

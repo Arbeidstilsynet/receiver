@@ -1,6 +1,8 @@
 using Arbeidstilsynet.Receiver.Implementation;
 using Arbeidstilsynet.Receiver.Implementation.Migrations;
+using Arbeidstilsynet.Receiver.Model;
 using Arbeidstilsynet.Receiver.Ports;
+using Arbeidstilsynet.Receiver.Ports.Model;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -129,7 +131,8 @@ public static class DependencyInjectionExtensions
     /// Maps endpoints to list, redrive and delete the consumer's dead letters:
     /// <list type="bullet">
     /// <item><c>GET {pattern}</c> lists all dead letters, keyed by dead-letter ID.</item>
-    /// <item><c>POST {pattern}/redrive?ids=…</c> redrives the selected dead letters, or all when <c>ids</c> is omitted.</item>
+    /// <item><c>POST {pattern}/redrive?ids=…</c> redrives the selected dead letters, or all when <c>ids</c> is omitted.
+    /// Returns 409 Conflict while another redrive of the consumer is running.</item>
     /// <item><c>DELETE {pattern}?ids=…</c> deletes the selected dead letters. <c>ids</c> is required.</item>
     /// </list>
     /// </summary>
@@ -148,10 +151,26 @@ public static class DependencyInjectionExtensions
         );
         group.MapPost(
             "/redrive",
-            ([FromServices] IMeldingerRedriver redriver, [FromQuery] string[]? ids) =>
-                ids is { Length: > 0 }
-                    ? redriver.RedriveDeadLetters(ids)
-                    : redriver.RedriveDeadLetters()
+            async Task<Results<Ok<RedriveResult>, Conflict<string>>> (
+                [FromServices] IMeldingerRedriver redriver,
+                [FromQuery] string[]? ids
+            ) =>
+            {
+                try
+                {
+                    return TypedResults.Ok(
+                        await (
+                            ids is { Length: > 0 }
+                                ? redriver.RedriveDeadLetters(ids)
+                                : redriver.RedriveDeadLetters()
+                        )
+                    );
+                }
+                catch (RedriveInProgressException e)
+                {
+                    return TypedResults.Conflict(e.Message);
+                }
+            }
         );
         group.MapDelete(
             "/",

@@ -10,6 +10,11 @@ namespace Arbeidstilsynet.Receiver.Ports;
 internal interface IValkeyConsumer
 {
     /// <summary>
+    /// The name of this replica within the consumer group.
+    /// </summary>
+    string ConsumerName { get; }
+
+    /// <summary>
     /// Reads up to <paramref name="count"/> new meldinger from the main stream for the consumer group, creating the
     /// group if needed. Read meldinger stay pending until they are acknowledged or moved to the dead-letter queue,
     /// so read only as many as can be processed right away.
@@ -37,12 +42,47 @@ internal interface IValkeyConsumer
 
     /// <summary>
     /// Moves meldinger to the consumer's dead-letter queue: adds them to the queue and acknowledges them on the
-    /// main stream in one transaction.
+    /// main stream in one transaction. Entries that are no longer pending for this consumer (acknowledged, or claimed
+    /// by another replica) are skipped.
     /// </summary>
-    Task MoveToDeadLetterQueueAsync(
+    /// <returns>The dead letters that were moved.</returns>
+    Task<IReadOnlyList<DeadLetter>> MoveToDeadLetterQueueAsync(
         ConsumerManifest consumerManifest,
         IReadOnlyCollection<DeadLetter> deadLetters
     );
+
+    /// <summary>
+    /// Resets the idle time of entries that are still pending for this consumer, so other replicas don't claim them
+    /// for a retry while they are being processed.
+    /// </summary>
+    /// <returns>The IDs that are still owned by this consumer.</returns>
+    Task<IReadOnlySet<MessageId>> RenewLeasesAsync(
+        ConsumerManifest consumerManifest,
+        IReadOnlyCollection<MessageId> messageIds
+    );
+
+    /// <summary>
+    /// Takes the consumer's redrive lock, unless another redrive holds it.
+    /// </summary>
+    Task<bool> TryAcquireRedriveLockAsync(
+        ConsumerManifest consumerManifest,
+        string token,
+        TimeSpan expiry
+    );
+
+    /// <summary>
+    /// Extends the consumer's redrive lock if it is still held with <paramref name="token"/>.
+    /// </summary>
+    Task<bool> RenewRedriveLockAsync(
+        ConsumerManifest consumerManifest,
+        string token,
+        TimeSpan expiry
+    );
+
+    /// <summary>
+    /// Releases the consumer's redrive lock if it is still held with <paramref name="token"/>.
+    /// </summary>
+    Task ReleaseRedriveLockAsync(ConsumerManifest consumerManifest, string token);
 
     /// <summary>
     /// Gets all dead letters of the consumer.

@@ -257,7 +257,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         var manifest = CreateManifest();
         await CreateConsumerGroupAtStreamEnd(manifest);
         var meldinger = Enumerable.Range(0, count).Select(_ => CreateMelding(manifest)).ToList();
-        await _valkeyConsumer.MoveToDeadLetterQueueAsync(
+        await AddDeadLetters(
             manifest,
             meldinger
                 .Select(m => new DeadLetter
@@ -314,7 +314,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     {
         //arrange
         var manifest = CreateManifest();
-        await _valkeyConsumer.MoveToDeadLetterQueueAsync(
+        await AddDeadLetters(
             manifest,
             [
                 new DeadLetter
@@ -377,7 +377,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
         await _testDatabase.StreamReadGroupAsync(
             IConstants.Stream.StreamName,
             manifest.ConsumerName,
-            "consumer_1",
+            "crashed-consumer",
             StreamPosition.UndeliveredMessages
         );
         await Task.Delay(20, TestContext.Current.CancellationToken);
@@ -496,6 +496,16 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
                 [new(IConstants.Stream.MessageKey, JsonSerializer.Serialize(melding))]
             )
         ).ToString();
+
+    private Task AddDeadLetters(ConsumerManifest manifest, IEnumerable<DeadLetter> deadLetters) =>
+        Task.WhenAll(
+            deadLetters.Select(d =>
+                _testDatabase.StreamAddAsync(
+                    IConstants.Stream.DeadLetterQueueName(manifest.ConsumerName),
+                    d.ToStreamEntry(DateTimeOffset.UtcNow.ToString("O"))
+                )
+            )
+        );
 
     private async Task<long> GetPendingEntryCount(ConsumerManifest manifest) =>
         (

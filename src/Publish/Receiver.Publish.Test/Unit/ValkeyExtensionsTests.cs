@@ -53,7 +53,8 @@ public class ValkeyExtensionsTests : IDisposable
             new() { [messageId] = snapshot },
             _services.GetRequiredService<ApiMeters>(),
             NullLogger.Instance,
-            fromRedrive
+            fromRedrive,
+            cancellationToken: TestContext.Current.CancellationToken
         );
 
         successful.ShouldBe([messageId]);
@@ -94,7 +95,8 @@ public class ValkeyExtensionsTests : IDisposable
             new() { [messageId] = snapshot },
             _services.GetRequiredService<ApiMeters>(),
             NullLogger.Instance,
-            fromRedrive
+            fromRedrive,
+            cancellationToken: TestContext.Current.CancellationToken
         );
 
         successful.ShouldBeEmpty();
@@ -139,7 +141,8 @@ public class ValkeyExtensionsTests : IDisposable
             new() { [messageId] = snapshot },
             _services.GetRequiredService<ApiMeters>(),
             NullLogger.Instance,
-            fromRedrive
+            fromRedrive,
+            cancellationToken: TestContext.Current.CancellationToken
         );
 
         successful.ShouldBeEmpty();
@@ -167,7 +170,8 @@ public class ValkeyExtensionsTests : IDisposable
             _services.GetRequiredService<IServiceScopeFactory>(),
             new() { [missingId] = missing, [existingId] = existing },
             _services.GetRequiredService<ApiMeters>(),
-            NullLogger.Instance
+            NullLogger.Instance,
+            cancellationToken: TestContext.Current.CancellationToken
         );
 
         successful.ShouldBe([existingId]);

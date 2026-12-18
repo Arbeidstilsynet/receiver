@@ -35,8 +35,10 @@ public interface IMeldingerConsumer
 
     /// <summary>
     /// Gets how long (in milliseconds) a failed or unacknowledged melding stays pending before it is
-    /// retried. Must exceed the worst-case duration of <see cref="ConsumeMelding"/>, otherwise a
-    /// melding can be processed twice. If null, the default is used (120 000 = 2 minutes).
+    /// retried, also by another replica. Meldinger that are still being consumed are renewed every third of this
+    /// interval, so a long-running <see cref="ConsumeMelding"/> isn't retried concurrently; this interval mainly
+    /// determines how fast the meldinger of a stopped replica are retried. If null, the default is used
+    /// (120 000 = 2 minutes). Values below 1000 (1 second) are raised to 1000.
     /// </summary>
     public int? RetryAfterMilliseconds => null;
 

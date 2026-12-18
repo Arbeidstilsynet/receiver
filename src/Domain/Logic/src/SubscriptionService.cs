@@ -12,12 +12,17 @@ internal class SubscriptionService(
     IAltinnRegistrationService altinnService,
     ISubscriptionsRepository subscriptionsRepository,
     IConsumerGroupService consumerGroupService,
+    IDistributedLock distributedLock,
     IOptions<DomainConfiguration> domainConfiguration,
     ILogger<SubscriptionService> logger
 ) : ISubscriptionService
 {
     public async Task<ConsumerManifest> CreateSubscription(ConsumerManifest request)
     {
+        // Every replica of a consumer registers itself on startup, so registrations for the same consumer race.
+        await using var subscriptionsLock = await distributedLock.Acquire(
+            DistributedLockNames.Subscriptions
+        );
         var existingManifest = await subscriptionsRepository.GetPersistedSubscription(
             request.ConsumerName
         );
@@ -30,14 +35,7 @@ internal class SubscriptionService(
             }
 
             // Delete old
-            foreach (
-                var altinnApp in existingManifest.AppRegistrations.Where(s =>
-                    s.MessageSource == MessageSource.Altinn
-                )
-            )
-            {
-                await UnsubscribeAltinnApp(altinnApp.AppId);
-            }
+            await UnsubscribeAltinnAppsNotUsedByOthers(existingManifest);
             await subscriptionsRepository.DeleteSubscription(existingManifest);
         }
 
@@ -65,6 +63,10 @@ internal class SubscriptionService(
     )
     {
         using var activity = Tracer.Source.StartActivity();
+        await using var subscriptionsLock = await distributedLock.Acquire(
+            DistributedLockNames.Subscriptions,
+            cancellationToken: cancellationToken
+        );
 
         var existingManifest = await subscriptionsRepository.GetPersistedSubscription(consumerName);
         var groupInfo = await consumerGroupService.GetGroupInfo(consumerName, cancellationToken);
@@ -88,29 +90,7 @@ internal class SubscriptionService(
 
         if (existingManifest != null)
         {
-            foreach (
-                var altinnApp in existingManifest.AppRegistrations.Where(s =>
-                    s.MessageSource == MessageSource.Altinn
-                )
-            )
-            {
-                if (
-                    await subscriptionsRepository.IsAppRegisteredByOtherConsumer(
-                        MessageSource.Altinn,
-                        altinnApp.AppId,
-                        consumerName,
-                        cancellationToken
-                    )
-                )
-                {
-                    logger.LogInformation(
-                        "Keeping Altinn subscription for {AppId}, since other consumers are still registered for it.",
-                        altinnApp.AppId
-                    );
-                    continue;
-                }
-                await UnsubscribeAltinnApp(altinnApp.AppId);
-            }
+            await UnsubscribeAltinnAppsNotUsedByOthers(existingManifest, cancellationToken);
             await subscriptionsRepository.DeleteSubscription(existingManifest);
         }
 
@@ -140,6 +120,10 @@ internal class SubscriptionService(
         {
             throw new ArgumentException("The new consumer name must differ from the current one.");
         }
+        await using var subscriptionsLock = await distributedLock.Acquire(
+            DistributedLockNames.Subscriptions,
+            cancellationToken: cancellationToken
+        );
 
         var existingManifest = await subscriptionsRepository.GetPersistedSubscription(consumerName)
             ?? throw new ConsumerNotFoundException(consumerName);
@@ -214,6 +198,9 @@ internal class SubscriptionService(
 
     public async Task<bool> RetriggerAltinnValidation(int altinnSubscriptionId)
     {
+        await using var subscriptionsLock = await distributedLock.Acquire(
+            DistributedLockNames.Subscriptions
+        );
         var existing = await altinnService.GetAltinnRegistrationById(altinnSubscriptionId);
         if (existing == null)
             return false;
@@ -246,6 +233,36 @@ internal class SubscriptionService(
         return domainConfiguration.Value.AllowOnlyRegisteredApps
             && (await subscriptionsRepository.GetActiveAppRegistration(messageSource, appId))
                 == null;
+    }
+
+    private async Task UnsubscribeAltinnAppsNotUsedByOthers(
+        ConsumerManifest manifest,
+        CancellationToken cancellationToken = default
+    )
+    {
+        foreach (
+            var altinnApp in manifest.AppRegistrations.Where(s =>
+                s.MessageSource == MessageSource.Altinn
+            )
+        )
+        {
+            if (
+                await subscriptionsRepository.IsAppRegisteredByOtherConsumer(
+                    MessageSource.Altinn,
+                    altinnApp.AppId,
+                    manifest.ConsumerName,
+                    cancellationToken
+                )
+            )
+            {
+                logger.LogInformation(
+                    "Keeping Altinn subscription for {AppId}, since other consumers are still registered for it.",
+                    altinnApp.AppId
+                );
+                continue;
+            }
+            await UnsubscribeAltinnApp(altinnApp.AppId);
+        }
     }
 
     private async Task UnsubscribeAltinnApp(string altinnAppId)

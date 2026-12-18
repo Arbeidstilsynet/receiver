@@ -9,7 +9,9 @@ namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Notification;
 
 internal class ValkeyConsumerGroupService : IConsumerGroupService
 {
-    // Must match the consumer name used by the Arbeidstilsynet.Receiver NuGet package (ValkeyConsumer).
+    // Owns the pending entries copied to a renamed group. Consumer replicas (Arbeidstilsynet.Receiver NuGet package)
+    // read with their own names, claim these entries for a retry after RetryAfter, and remove this consumer once it
+    // has been idle without pending entries for a day.
     internal const string StreamConsumerName = "consumer_1";
 
     private const int PageSize = 1000;
@@ -196,6 +198,7 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         [
             DeadLetterQueueName(consumerName),
             DeadLetterQueueMigratedKey(consumerName),
+            RedriveLockKey(consumerName),
         ];
         var deletedDeadLetterKeys = await ValkeyCommandTracing.Trace("DEL", deadLetterKeys[0], () =>
             db.KeyDeleteAsync(deadLetterKeys)
@@ -303,13 +306,16 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
     private static Task<bool> KeyExists(IDatabase db, string key) =>
         ValkeyCommandTracing.Trace("EXISTS", key, () => db.KeyExistsAsync(key));
 
-    // Must match IConstants.Stream.DeadLetterQueueName / DeadLetterQueueMigratedKey in the
+    // Must match IConstants.Stream.DeadLetterQueueName / DeadLetterQueueMigratedKey / RedriveLockKey in the
     // Arbeidstilsynet.Receiver NuGet package. The hash tag keeps them in the stream's cluster slot.
     private string DeadLetterQueueName(string consumerName) =>
         $"{{{_streamName}}}:dlq:{consumerName}";
 
     private string DeadLetterQueueMigratedKey(string consumerName) =>
         $"{{{_streamName}}}:dlq-migrated:{consumerName}";
+
+    private string RedriveLockKey(string consumerName) =>
+        $"{{{_streamName}}}:redrive-lock:{consumerName}";
 
     private async Task<HashSet<string>> GetPendingIds(IDatabase db, string consumerName)
     {

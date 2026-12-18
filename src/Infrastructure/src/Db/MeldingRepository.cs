@@ -3,7 +3,10 @@ using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure.Dto;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db.Model;
 using MapsterMapper;
+using Medallion.Threading.Postgres;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Npgsql;
 
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.Db;
 
@@ -27,9 +30,36 @@ internal class MeldingRepository : IMeldingRepository
 
         var meldingEntity = createMeldingRequest.ToMeldingEntity();
 
+        // Replicas can process the same melding concurrently (webhook, recovery job). Serializing the insert per
+        // melding avoids a primary key violation, which EF Core would log as an error.
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(
+            cancellationToken
+        );
+        await PostgresDistributedLock.AcquireWithTransactionAsync(
+            new PostgresAdvisoryLockKey(meldingEntity.Id.ToString(), allowHashing: true),
+            transaction.GetDbTransaction(),
+            cancellationToken: cancellationToken
+        );
+        if (await _dbContext.Meldinger.AnyAsync(m => m.Id == meldingEntity.Id, cancellationToken))
+        {
+            throw new MeldingAlreadyExistsException(meldingEntity.Id);
+        }
+
         var updatedEntity = await _dbContext.Meldinger.AddAsync(meldingEntity, cancellationToken);
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
+        try
+        {
+            await _dbContext.SaveChangesAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+        catch (DbUpdateException e)
+            when (e.InnerException
+                    is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation }
+            )
+        {
+            _dbContext.ChangeTracker.Clear();
+            throw new MeldingAlreadyExistsException(meldingEntity.Id, e);
+        }
         await updatedEntity.ReloadAsync(cancellationToken);
         return _mapper.Map<Melding>(updatedEntity.Entity);
     }

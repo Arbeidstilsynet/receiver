@@ -19,9 +19,12 @@ public interface IMeldingerRedriver
 
     /// <summary>
     /// Redrives all dead letters of the consumer.
-    /// Successfully consumed dead letters are deleted; failed ones stay in the dead-letter queue.
+    /// Successfully consumed dead letters are deleted; failed ones stay in the dead-letter queue. If the redrive lock
+    /// is lost meanwhile (e.g. because Valkey was unavailable), the redrive stops and the remaining dead letters,
+    /// including consumed ones, stay in the dead-letter queue and are reported as failures.
     /// </summary>
     /// <returns>A redrive result which summarizes the operation.</returns>
+    /// <exception cref="Arbeidstilsynet.Receiver.Model.RedriveInProgressException">Another redrive of the consumer is running.</exception>
     Task<RedriveResult> RedriveDeadLetters();
 
     /// <summary>
@@ -30,6 +33,7 @@ public interface IMeldingerRedriver
     /// </summary>
     /// <param name="deadLetterIds">Dead-letter IDs returned by <see cref="GetDeadLetters"/>.</param>
     /// <returns>A redrive result which summarizes the selected dead letters.</returns>
+    /// <exception cref="Arbeidstilsynet.Receiver.Model.RedriveInProgressException">Another redrive of the consumer is running.</exception>
     Task<RedriveResult> RedriveDeadLetters(IReadOnlyCollection<string> deadLetterIds);
 
     /// <summary>

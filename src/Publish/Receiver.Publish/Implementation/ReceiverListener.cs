@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Text.Json;
@@ -20,6 +21,8 @@ internal class ReceiverListener(
 {
     internal TimeSpan InitialConnectRetryDelay { get; init; } = TimeSpan.FromSeconds(1);
     internal TimeSpan MaxConnectRetryDelay { get; init; } = TimeSpan.FromSeconds(30);
+    internal TimeSpan InitialSubscribeRetryDelay { get; init; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan MaxSubscribeRetryDelay { get; init; } = TimeSpan.FromMinutes(5);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -31,28 +34,75 @@ internal class ReceiverListener(
 
         CheckIfConsumerManifestIsValid(consumer.ConsumerManifest);
 
-        try
-        {
-            await meldingerClient.SubscribeConsumer(consumer.ConsumerManifest);
-            logger.LogInformation(
-                "Consumer {ConsumerName} was successfully registered for consumer. Listening to the following apps: {AppRegistrations}",
-                consumer.ConsumerManifest.ConsumerName,
-                consumer.ConsumerManifest.AppRegistrations
-            );
-        }
-        catch (Exception e)
-        {
-            logger.LogError(
-                e,
-                "Could not connect subscribe to receiver backend. Is the receiver backend available?"
-            );
-        }
-
-        var connection = await ConnectToValkeyWithRetry(
-            scope.ServiceProvider,
+        // Listening doesn't depend on the registration, so it starts while the registration is retried.
+        var subscribing = SubscribeWithRetry(
+            meldingerClient,
+            consumer.ConsumerManifest,
             logger,
             stoppingToken
         );
+        try
+        {
+            await Listen(scope.ServiceProvider, consumer, apiMeters, logger, stoppingToken);
+        }
+        finally
+        {
+            await subscribing;
+        }
+    }
+
+    private async Task SubscribeWithRetry(
+        IMeldingerClient meldingerClient,
+        ConsumerManifest consumerManifest,
+        ILogger<ReceiverListener> logger,
+        CancellationToken stoppingToken
+    )
+    {
+        var delay = InitialSubscribeRetryDelay;
+        for (var attempt = 1; !stoppingToken.IsCancellationRequested; attempt++)
+        {
+            try
+            {
+                await meldingerClient.SubscribeConsumer(consumerManifest);
+                logger.LogInformation(
+                    "Consumer {ConsumerName} was successfully registered for consumer. Listening to the following apps: {AppRegistrations}",
+                    consumerManifest.ConsumerName,
+                    consumerManifest.AppRegistrations
+                );
+                return;
+            }
+            catch (Exception e)
+            {
+                logger.Log(
+                    attempt == 1 ? LogLevel.Error : LogLevel.Warning,
+                    e,
+                    "Could not register consumer {ConsumerName} at the receiver backend (attempt {Attempt}). Retrying in {RetryDelay}.",
+                    consumerManifest.ConsumerName,
+                    attempt,
+                    delay
+                );
+            }
+            try
+            {
+                await Task.Delay(delay, stoppingToken);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxSubscribeRetryDelay.Ticks));
+        }
+    }
+
+    private async Task Listen(
+        IServiceProvider serviceProvider,
+        IMeldingerConsumer consumer,
+        ApiMeters apiMeters,
+        ILogger<ReceiverListener> logger,
+        CancellationToken stoppingToken
+    )
+    {
+        var connection = await ConnectToValkeyWithRetry(serviceProvider, logger, stoppingToken);
         if (connection is null)
         {
             logger.LogInformation(
@@ -63,7 +113,7 @@ internal class ReceiverListener(
         var (valkey, channel) = connection.Value;
         var retryPolicy = RetryPolicy.From(consumer);
 
-        await RunStartupMigrations(scope.ServiceProvider, consumer, retryPolicy, logger);
+        await RunStartupMigrations(serviceProvider, consumer, retryPolicy, logger);
 
         var _ = apiMeters._meter.CreateObservableUpDownCounter(
             "meldinger_consumer_pending_melding_count",
@@ -72,16 +122,34 @@ internal class ReceiverListener(
             "Counts the number of meldinger in the consumer's dead-letter queue"
         );
 
+        // Errors (e.g. valkey being briefly unavailable) are logged, and processing is retried on the next
+        // notification or poll, instead of stopping the listener.
+        async Task Process()
+        {
+            try
+            {
+                await ProcessNewAndRetries(
+                    serviceScopeFactory,
+                    consumer,
+                    valkey,
+                    retryPolicy,
+                    apiMeters,
+                    logger,
+                    stoppingToken
+                );
+            }
+            catch (Exception e) when (!stoppingToken.IsCancellationRequested)
+            {
+                logger.LogError(
+                    e,
+                    "Could not process meldinger for consumer {ConsumerName}. Retrying on the next notification or poll.",
+                    consumer.ConsumerManifest.ConsumerName
+                );
+            }
+        }
+
         // Start by getting up to date
-        await ProcessNewAndRetries(
-            serviceScopeFactory,
-            consumer,
-            valkey,
-            retryPolicy,
-            apiMeters,
-            logger,
-            stoppingToken
-        );
+        await Process();
 
         // Wake up at least once per retry interval, so failed meldinger are retried on time.
         var listeningInterval = Math.Min(
@@ -104,15 +172,7 @@ internal class ReceiverListener(
                         "Received notification for message ID: {MessageId}",
                         message
                     );
-                    await ProcessNewAndRetries(
-                        serviceScopeFactory,
-                        consumer,
-                        valkey,
-                        retryPolicy,
-                        apiMeters,
-                        logger,
-                        stoppingToken
-                    );
+                    await Process();
                 }
             }
             catch (OperationCanceledException canceledException)
@@ -120,15 +180,7 @@ internal class ReceiverListener(
                 if (!stoppingToken.IsCancellationRequested)
                 {
                     // Timeout occurred, check for new and failed messages
-                    await ProcessNewAndRetries(
-                        serviceScopeFactory,
-                        consumer,
-                        valkey,
-                        retryPolicy,
-                        apiMeters,
-                        logger,
-                        stoppingToken
-                    );
+                    await Process();
                 }
                 else
                 {
@@ -364,8 +416,13 @@ internal class ReceiverListener(
 
         bool IsLastAttempt(MessageId id) => attempt(id) >= retryPolicy.MaxAttempts;
 
+        var inFlight = new ConcurrentDictionary<MessageId, bool>(
+            messages.Keys.Select(id => KeyValuePair.Create(id, true))
+        );
+
         async Task OnCompleted(MessageId messageId, ConsumeFailure? failure)
         {
+            inFlight.TryRemove(messageId, out _);
             if (failure is null)
             {
                 await valkey.AcknowledgeMessageAsync(consumer.ConsumerManifest, messageId);
@@ -393,15 +450,81 @@ internal class ReceiverListener(
             }
         }
 
-        var (successful, failures) = await consumer.ConsumeMeldinger(
-            scopeFactory,
-            messages,
-            apiMeters,
+        using var stopRenewing = new CancellationTokenSource();
+        var renewing = RenewLeasesWhileProcessing(
+            consumer,
+            valkey,
+            inFlight,
+            retryPolicy.RetryAfter / 3,
             logger,
-            onCompleted: OnCompleted
+            stopRenewing.Token
         );
+        List<MessageId> successful;
+        List<ConsumeFailure> failures;
+        try
+        {
+            (successful, failures) = await consumer.ConsumeMeldinger(
+                scopeFactory,
+                messages,
+                apiMeters,
+                logger,
+                onCompleted: OnCompleted
+            );
+        }
+        finally
+        {
+            await stopRenewing.CancelAsync();
+            await renewing;
+        }
 
         return (successful.Count, failures.Count(f => IsLastAttempt(f.MessageId)));
+    }
+
+    /// <summary>
+    /// Periodically resets the idle time of the meldinger that are being consumed, so other replicas don't claim
+    /// them for a retry, however long <see cref="IMeldingerConsumer.ConsumeMelding"/> takes.
+    /// </summary>
+    private static async Task RenewLeasesWhileProcessing(
+        IMeldingerConsumer consumer,
+        IValkeyConsumer valkey,
+        ConcurrentDictionary<MessageId, bool> inFlight,
+        TimeSpan interval,
+        ILogger<ReceiverListener> logger,
+        CancellationToken cancellationToken
+    )
+    {
+        using var timer = new PeriodicTimer(interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                var ids = inFlight.Keys.ToList();
+                try
+                {
+                    var owned = await valkey.RenewLeasesAsync(consumer.ConsumerManifest, ids);
+                    // Entries completed meanwhile are no longer in flight and aren't lost.
+                    var lost = ids.Where(id => !owned.Contains(id) && inFlight.TryRemove(id, out _))
+                        .ToList();
+                    if (lost.Count > 0)
+                    {
+                        logger.LogWarning(
+                            "Meldinger [{MessageIds}] of consumer {ConsumerName} were claimed by another replica while being consumed.",
+                            string.Join(", ", lost),
+                            consumer.ConsumerManifest.ConsumerName
+                        );
+                    }
+                }
+                catch (Exception e)
+                {
+                    logger.LogWarning(
+                        e,
+                        "Could not renew the leases of the meldinger being consumed by {ConsumerName}.",
+                        consumer.ConsumerManifest.ConsumerName
+                    );
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
     }
 
     private static async Task MoveToDeadLetterQueue(
@@ -418,8 +541,8 @@ internal class ReceiverListener(
             return;
         }
 
-        await valkey.MoveToDeadLetterQueueAsync(consumer.ConsumerManifest, deadLetters);
-        foreach (var deadLetter in deadLetters)
+        var moved = await valkey.MoveToDeadLetterQueueAsync(consumer.ConsumerManifest, deadLetters);
+        foreach (var deadLetter in moved)
         {
             var melding = messages[deadLetter.OriginalId];
             apiMeters.MeldingMovedToDeadLetterQueue(melding, deadLetter.Reason);
