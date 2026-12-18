@@ -35,14 +35,14 @@ public class AltinnRecoveryServiceTests
     {
         InternalId = Guid.NewGuid(),
         AltinnAppId = "test",
-        SubscriptionId = 1234567,
+        Registration = new ActiveRegistration(1234567),
     };
 
     private static readonly AltinnConnection SampleTestAppRegistration2 = new AltinnConnection
     {
         InternalId = Guid.NewGuid(),
         AltinnAppId = "test2",
-        SubscriptionId = 7654321,
+        Registration = new ActiveRegistration(7654321),
     };
 
     public AltinnRecoveryServiceTests()

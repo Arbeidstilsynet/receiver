@@ -25,18 +25,28 @@ internal static class AltinnMappingExtensions
                     "Could not find app name in metadata. This is required in order to succeed."
                 ),
             Metadata = altinnInstanceSummary.ToMetadataDictionary(),
-            MainContent = altinnInstanceSummary
-                .SkjemaAsPdf.ToUploadDocumentRequest(logger)
-                .AsClean(),
-            StructuredData = altinnInstanceSummary
-                .StructuredData?.ToUploadDocumentRequest(logger)
-                .AsClean(),
+            Content = altinnInstanceSummary.ToMeldingContent(logger),
             Attachments = altinnInstanceSummary
                 .Attachments.Select(attachment =>
                     attachment.ToUploadDocumentRequest(logger, sanitizeFilename: true)
                 )
                 .ToList(),
         };
+    }
+
+    private static MeldingContent<UploadDocumentRequest> ToMeldingContent(
+        this AltinnInstanceSummary altinnInstanceSummary,
+        ILogger logger
+    )
+    {
+        var mainContent = altinnInstanceSummary
+            .SkjemaAsPdf.ToUploadDocumentRequest(logger)
+            .AsClean();
+        return
+            altinnInstanceSummary.StructuredData?.ToUploadDocumentRequest(logger).AsClean()
+                is { } structuredData
+            ? new MainContentAndStructuredData<UploadDocumentRequest>(mainContent, structuredData)
+            : new MainContentOnly<UploadDocumentRequest>(mainContent);
     }
 
     private static UploadDocumentRequest ToUploadDocumentRequest(

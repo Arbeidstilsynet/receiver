@@ -16,14 +16,9 @@ public static class MeldingExtensions
 
         public IEnumerable<Guid> AllDocumentIds()
         {
-            if (melding.MainContentId != null && melding.MainContentId != Guid.Empty)
+            foreach (var documentId in melding.Content.All().Where(id => id != Guid.Empty))
             {
-                yield return melding.MainContentId.Value;
-            }
-
-            if (melding.StructuredDataId != null && melding.StructuredDataId != Guid.Empty)
-            {
-                yield return melding.StructuredDataId.Value;
+                yield return documentId;
             }
 
             foreach (

@@ -68,8 +68,11 @@ internal class MeldingService : IMeldingService
         }
 
         // upload documents
-        var (mainDocumentUpload, structuredDocumentUpload, attachmentUploads) =
-            await UploadDocuments(meldingId, request, cancellationToken);
+        var (contentUploads, attachmentUploads) = await UploadDocuments(
+            meldingId,
+            request,
+            cancellationToken
+        );
 
         // create and persist melding
         var createMeldingRequest = new Domain.Ports.Infrastructure.Dto.CreateMeldingRequest
@@ -78,8 +81,7 @@ internal class MeldingService : IMeldingService
             Source = request.Source,
             ApplicationId = request.ApplicationReference,
             ReceivedAt = DateTime.UtcNow,
-            MainDocumentData = mainDocumentUpload?.PersistedDocument,
-            StructuredData = structuredDocumentUpload?.PersistedDocument,
+            Content = contentUploads.Select(u => u.PersistedDocument),
             AttachmentData = attachmentUploads.Select(a => a.PersistedDocument).ToList(),
             Tags = request.Metadata,
         };
@@ -119,8 +121,7 @@ internal class MeldingService : IMeldingService
     }
 
     private async Task<(
-        UploadResponse? mainDocumentUpload,
-        UploadResponse? structuredDocumentUpload,
+        MeldingContent<UploadResponse> contentUploads,
         List<UploadResponse> attachmentUploads
     )> UploadDocuments(
         Guid meldingId,
@@ -129,17 +130,9 @@ internal class MeldingService : IMeldingService
     )
     {
         using var activity = Tracer.Source.StartActivity();
-        var mainContentUploadRequest = request.MainContent?.ToUploadRequest(meldingId);
-        var mainDocumentUpload =
-            mainContentUploadRequest == null
-                ? null
-                : await ProcessUploadRequest(mainContentUploadRequest, cancellationToken);
-
-        var structuredDataUploadRequest = request.StructuredData?.ToUploadRequest(meldingId);
-        var structuredDocumentUpload =
-            structuredDataUploadRequest == null
-                ? null
-                : await ProcessUploadRequest(structuredDataUploadRequest, cancellationToken);
+        var contentUploads = await request.Content.SelectAsync(document =>
+            ProcessUploadRequest(document.ToUploadRequest(meldingId), cancellationToken)
+        );
 
         List<UploadResponse> attachmentUploads = [];
         // Process attachments one at a time to avoid loading all streams into memory at once
@@ -149,7 +142,7 @@ internal class MeldingService : IMeldingService
             var uploadResponse = await ProcessUploadRequest(uploadRequest, cancellationToken);
             attachmentUploads.Add(uploadResponse);
         }
-        return (mainDocumentUpload, structuredDocumentUpload, attachmentUploads);
+        return (contentUploads, attachmentUploads);
     }
 
     private async Task RunPostActions(Melding melding, CancellationToken cancellationToken)

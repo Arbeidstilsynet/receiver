@@ -154,8 +154,7 @@ public class IntegrationWriteTests : IClassFixture<ApplicationFixture>
         var melding = getMeldingResponse.ShouldNotBeNull().Melding.ShouldNotBeNull();
 
         melding.ApplicationId.ShouldBe(postMeldingBody.ApplicationId);
-        melding.MainContentId.ShouldNotBeNull();
-        melding.StructuredDataId.ShouldNotBeNull();
+        melding.Content.Value.ShouldBeOfType<MainContentAndStructuredData<Guid>>();
         melding.AttachmentIds.Count.ShouldBe(postMeldingBody.Attachments.Count);
         melding.Tags.ShouldBe(postMeldingBody.Metadata);
     }
@@ -345,8 +344,9 @@ public class IntegrationWriteTests : IClassFixture<ApplicationFixture>
                     Source = MessageSource.Api,
                     ApplicationId = "ulykkesvarsel",
                     ReceivedAt = DateTime.UtcNow,
-                    MainDocumentData = mainIsStructuredData ? null : mainContent.PersistedDocument,
-                    StructuredData = mainIsStructuredData ? mainContent.PersistedDocument : null,
+                    Content = mainIsStructuredData
+                        ? new StructuredDataOnly<DocumentStorageDto>(mainContent.PersistedDocument)
+                        : new MainContentOnly<DocumentStorageDto>(mainContent.PersistedDocument),
                     AttachmentData = [attachment.PersistedDocument],
                 },
                 TestContext.Current.CancellationToken

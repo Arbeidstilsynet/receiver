@@ -99,14 +99,21 @@ file static class MappingExtensions
     {
         List<DocumentEntity> documents = [];
 
-        if (createMeldingRequest.MapMainDocument() is { } mainDocument)
+        if (createMeldingRequest.Content.MainContent is { } mainDocument)
         {
-            documents.Add(mainDocument);
+            documents.Add(
+                mainDocument.ToDocumentEntity(createMeldingRequest.Id, DocumentType.MainContent)
+            );
         }
 
-        if (createMeldingRequest.MapStructuredDocument() is { } structuredDocument)
+        if (createMeldingRequest.Content.StructuredData is { } structuredDocument)
         {
-            documents.Add(structuredDocument);
+            documents.Add(
+                structuredDocument.ToDocumentEntity(
+                    createMeldingRequest.Id,
+                    DocumentType.StructuredData
+                )
+            );
         }
 
         documents.AddRange(createMeldingRequest.MapAttachmentDocuments());
@@ -121,24 +128,6 @@ file static class MappingExtensions
             InternalTags = createMeldingRequest.InternalTags,
             Documents = documents,
         };
-    }
-
-    public static DocumentEntity? MapMainDocument(this CreateMeldingRequest createMeldingRequest)
-    {
-        return createMeldingRequest.MainDocumentData?.ToDocumentEntity(
-            createMeldingRequest.Id,
-            DocumentType.MainContent
-        );
-    }
-
-    public static DocumentEntity? MapStructuredDocument(
-        this CreateMeldingRequest createMeldingRequest
-    )
-    {
-        return createMeldingRequest.StructuredData?.ToDocumentEntity(
-            createMeldingRequest.Id,
-            DocumentType.StructuredData
-        );
     }
 
     public static IEnumerable<DocumentEntity> MapAttachmentDocuments(

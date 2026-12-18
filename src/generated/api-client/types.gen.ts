@@ -191,9 +191,17 @@ export type Melding = {
     internalTags?: {
         [key: string]: string;
     };
-    mainContentId?: null | string;
-    structuredDataId?: null | string;
+    content: MeldingContentOfGuid;
     attachmentIds?: Array<string>;
+};
+
+export type MeldingContentOfGuid = {
+    mainContentId: string;
+} | {
+    structuredDataId: string;
+} | {
+    mainContentId: string;
+    structuredDataId: string;
 };
 
 export type MessageSource = 'Altinn' | 'Api';

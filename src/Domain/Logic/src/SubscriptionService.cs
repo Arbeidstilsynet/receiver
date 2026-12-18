@@ -3,6 +3,7 @@ using Arbeidstilsynet.MeldingerReceiver.Domain.Data.Exceptions;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Logic.DependencyInjection;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.App;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
+using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure.Dto;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -181,7 +182,11 @@ internal class SubscriptionService(
         var altinnConnection = await subscriptionsRepository.GetActiveAltinnSubscription(
             altinnAppId
         );
-        return altinnConnection?.SubscriptionId != null ? altinnConnection.SubscriptionId : null;
+        return altinnConnection?.Registration switch
+        {
+            ActiveRegistration active => active.SubscriptionId,
+            PendingRegistration or null => null,
+        };
     }
 
     public Task<IList<ConsumerManifest>> GetAllSubscriptions()
@@ -230,7 +235,10 @@ internal class SubscriptionService(
         var altinnConnection = await subscriptionsRepository.GetActiveAltinnSubscription(
             altinnAppId
         );
-        if (altinnConnection?.SubscriptionId is not { } subscriptionId)
+        if (
+            altinnConnection?.Registration
+            is not ActiveRegistration { SubscriptionId: var subscriptionId }
+        )
         {
             return;
         }

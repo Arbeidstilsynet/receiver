@@ -16,6 +16,7 @@ public class DocumentServiceTests
         Source = MessageSource.Altinn,
         ApplicationId = "test",
         ReceivedAt = default,
+        Content = new MainContentOnly<Guid>(Guid.Empty),
     };
 
     private static readonly Document SampleDocument = new()
@@ -62,7 +63,7 @@ public class DocumentServiceTests
                 SampleMelding with
                 {
                     Id = request.MeldingId,
-                    MainContentId = request.DocumentId,
+                    Content = new MainContentOnly<Guid>(request.DocumentId),
                 }
             );
         //act
@@ -131,7 +132,12 @@ public class DocumentServiceTests
         };
         _meldingRepository
             .GetMelding(request.MeldingId, Arg.Any<CancellationToken>())
-            .Returns(SampleMelding with { MainContentId = request.DocumentId });
+            .Returns(
+                SampleMelding with
+                {
+                    Content = new MainContentOnly<Guid>(request.DocumentId),
+                }
+            );
         //act
         var result = await _sut.GetDocument(request, CancellationToken.None);
         //assert
@@ -157,7 +163,7 @@ public class DocumentServiceTests
                 SampleMelding with
                 {
                     Id = request.MeldingId,
-                    MainContentId = request.DocumentId,
+                    Content = new MainContentOnly<Guid>(request.DocumentId),
                 }
             );
         _documentRepository

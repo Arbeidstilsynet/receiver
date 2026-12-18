@@ -27,6 +27,7 @@ public class MapperTests : TestBed<DomainLogicTestFixture>
             Source = MessageSource.Altinn,
             ApplicationId = "test",
             ReceivedAt = default,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
         };
         var infraPagination = new PaginationResponse<Melding>
         {

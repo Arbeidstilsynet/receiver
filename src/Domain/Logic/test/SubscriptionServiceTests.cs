@@ -70,7 +70,7 @@ public class SubscriptionServiceTests
             {
                 AltinnAppId = altinnAppId,
                 InternalId = internalId ?? Guid.NewGuid(),
-                SubscriptionId = subscriptionId,
+                Registration = AltinnRegistration.From(subscriptionId),
             };
     }
 

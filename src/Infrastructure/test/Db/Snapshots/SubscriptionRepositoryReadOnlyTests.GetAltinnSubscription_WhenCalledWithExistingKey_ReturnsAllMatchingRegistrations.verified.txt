@@ -1,5 +1,9 @@
 ﻿{
   InternalId: Guid_1,
   AltinnAppId: bypassing,
-  SubscriptionId: 1448761927
+  Registration: {
+    Value: {
+      SubscriptionId: 1448761927
+    }
+  }
 }

@@ -163,6 +163,7 @@ public class MeldingerRedriverTests : IDisposable
             ApplicationId = "test-app",
             Source = MessageSource.Altinn,
             ReceivedAt = DateTime.UtcNow,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
         };
         _pending.Add(id, melding);
         _client.GetMelding(melding.Id).Returns(melding);

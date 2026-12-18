@@ -1,6 +1,7 @@
 using Arbeidstilsynet.Common.TestExtensions.Snapshots;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
+using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure.Dto;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.Test.fixtures;
 using Shouldly;
 using Xunit.Microsoft.DependencyInjection.Abstracts;
@@ -105,7 +106,9 @@ public class SubscriptionRepositoryWriteTests : TestBed<InfrastructureAdapterWri
 
             var existing = await _subscriptionRepository.GetActiveAltinnSubscription(altinnAppId);
             existing.ShouldNotBeNull();
-            existing.SubscriptionId.ShouldNotBe(newAltinnSubscriptionId);
+            existing.Registration.Value.ShouldNotBe(
+                new ActiveRegistration(newAltinnSubscriptionId)
+            );
 
             //act
             await _subscriptionRepository.UpdateAltinnSubscriptionId(
@@ -116,7 +119,7 @@ public class SubscriptionRepositoryWriteTests : TestBed<InfrastructureAdapterWri
             //assert
             (
                 await _subscriptionRepository.GetActiveAltinnSubscription(altinnAppId)
-            )?.SubscriptionId.ShouldBe(newAltinnSubscriptionId);
+            )?.Registration.Value.ShouldBe(new ActiveRegistration(newAltinnSubscriptionId));
         }
         finally
         {
@@ -217,7 +220,7 @@ public class SubscriptionRepositoryWriteTests : TestBed<InfrastructureAdapterWri
             renamed.AppRegistrations.Count.ShouldBe(2);
             (
                 await _subscriptionRepository.GetActiveAltinnSubscription(altinnAppId)
-            )!.SubscriptionId.ShouldBe(4242);
+            )!.Registration.Value.ShouldBe(new ActiveRegistration(4242));
         }
         finally
         {

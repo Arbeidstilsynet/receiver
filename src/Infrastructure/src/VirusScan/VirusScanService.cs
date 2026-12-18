@@ -63,23 +63,21 @@ internal class VirusScanService : IVirusScanService
         var scanResponse = scanResponseArray?.FirstOrDefault(s =>
             s.Filename == uploadResponse.PersistedDocument.FileName
         ) ?? scanResponseArray?[0];
-        if (scanResponse is { Result: Status.OK })
+        if (scanResponse is null)
         {
-            return DocumentScanResult.Clean;
+            return DocumentScanResult.Unknown;
         }
-        else if (scanResponse is { Result: Status.FOUND })
+
+        return scanResponse.ToOutcome() switch
         {
-            return DocumentScanResult.Infected;
-        }
-        else if (scanResponse is { Result: Status.ERROR })
-        {
-            throw new InvalidOperationException(
+            ScanClean => DocumentScanResult.Clean,
+            VirusFound => DocumentScanResult.Infected,
+            ScanFailed failed => throw new InvalidOperationException(
                 "Virus scan resulted in an error. Description: "
-                    + scanResponse.Error
+                    + failed.Error
                     + ". If our virus scan service was not available, please try again later. If not, we need to investigate this together with the nais-team."
-            );
-        }
-        return DocumentScanResult.Unknown;
+            ),
+        };
     }
 
     private class DocumentDownloadHttpContent : HttpContent

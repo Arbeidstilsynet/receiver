@@ -13,7 +13,7 @@ internal class MeldingerAdapter(IMeldingerClient meldingerClient, ILogger<Meldin
         JsonSerializerOptions? jsonSerializerOptions = null
     )
     {
-        if (melding.StructuredDataId is not { } structuredDataId)
+        if (melding.Content.StructuredDataId is not { } structuredDataId)
             return default(TStructuredData);
 
         var mainDocumentMetadata = await meldingerClient.GetDocument(melding.Id, structuredDataId);
@@ -23,7 +23,7 @@ internal class MeldingerAdapter(IMeldingerClient meldingerClient, ILogger<Meldin
             logger.LogError(
                 "Could not retrieve the message's structured data metadata. Id: {MeldingId}, DocumentId: {DocumentId}",
                 melding.Id,
-                melding.StructuredDataId
+                structuredDataId
             );
             return default(TStructuredData);
         }
@@ -33,7 +33,7 @@ internal class MeldingerAdapter(IMeldingerClient meldingerClient, ILogger<Meldin
             logger.LogError(
                 "The message's structured data is not safe to use based on anti virus scan result. Id: {MeldingId}, DocumentId: {DocumentId}",
                 melding.Id,
-                melding.StructuredDataId
+                structuredDataId
             );
             return default(TStructuredData);
         }
@@ -43,7 +43,7 @@ internal class MeldingerAdapter(IMeldingerClient meldingerClient, ILogger<Meldin
             logger.LogError(
                 "The message's structured data has an unsupported content type. Id: {MeldingId}, DocumentId: {DocumentId}, ContentType: {ContentType}",
                 melding.Id,
-                melding.StructuredDataId,
+                structuredDataId,
                 mainDocumentMetadata.FileMetadata.ContentType
             );
             return default(TStructuredData);
@@ -56,7 +56,7 @@ internal class MeldingerAdapter(IMeldingerClient meldingerClient, ILogger<Meldin
             logger.LogError(
                 "The message's structured data could not be downloaded or is empty. Id: {MeldingId}, DocumentId: {DocumentId}",
                 melding.Id,
-                melding.StructuredDataId
+                structuredDataId
             );
             return default(TStructuredData);
         }
@@ -73,7 +73,7 @@ internal class MeldingerAdapter(IMeldingerClient meldingerClient, ILogger<Meldin
                 logger.LogError(
                     "The message's structured data could not be deserialized. Id: {MeldingId}, DocumentId: {DocumentId}",
                     melding.Id,
-                    melding.StructuredDataId
+                    structuredDataId
                 );
                 return default(TStructuredData);
             }
@@ -86,7 +86,7 @@ internal class MeldingerAdapter(IMeldingerClient meldingerClient, ILogger<Meldin
                 ex,
                 "The message's structured data could not be deserialized due to a JSON exception. Id: {MeldingId}, DocumentId: {DocumentId}",
                 melding.Id,
-                melding.StructuredDataId
+                structuredDataId
             );
             return default(TStructuredData);
         }

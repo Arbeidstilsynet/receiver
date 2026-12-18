@@ -12,8 +12,12 @@
       5: odit
     },
     InternalTags: null,
-    MainContentId: Guid_1,
-    StructuredDataId: Guid_2,
+    Content: {
+      Value: {
+        MainContent: Guid_1,
+        StructuredData: Guid_2
+      }
+    },
     AttachmentIds: [
       Guid_3,
       Guid_4

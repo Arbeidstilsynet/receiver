@@ -16,15 +16,10 @@ public record Melding
     public Dictionary<string, string> InternalTags { get; init; } = []; // Fylles ut her i denne applikasjonen
 
     /// <summary>
-    /// The ID of the main content document associated with this melding. This should be human-readable information about the melding, such as a PDF form. This field is optional, as some <see cref="Melding"/>s may only have <see cref="Melding.StructuredDataId"/>.
+    /// The IDs of the main content document (human-readable, e.g. a PDF form) and/or the structured data document (JSON).
+    /// A melding always has at least one of them, and may have both.
     /// </summary>
-    public Guid? MainContentId { get; init; }
-
-    /// <summary>
-    /// The ID of the structured data document associated with this melding. This field is optional, as some <see cref="Melding"/>s may only have a main content document.
-    /// </summary>
-    /// <remarks>The structured data should always be JSON</remarks>
-    public Guid? StructuredDataId { get; init; }
+    public required MeldingContent<Guid> Content { get; init; }
 
     /// <summary>
     /// A list of IDs of attachment documents associated with this melding. These are typically additional documents that provide supplementary information about the melding. This field is optional, as some <see cref="Melding"/>s may not have any attachments.

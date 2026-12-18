@@ -3,6 +3,7 @@ using Arbeidstilsynet.Common.Altinn.Model.Api.Response;
 using Arbeidstilsynet.Common.Altinn.Storage.Models;
 using Arbeidstilsynet.Common.TestExtensions.Snapshots;
 using Arbeidstilsynet.MeldingerReceiver.App.Extensions;
+using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.App;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -47,9 +48,9 @@ public class AltinnMapperTests
         //act
         var result = summary.MapAltinnSummaryToPostMeldingRequest(_logger);
         //assert
-        result.MainContent.ShouldNotBeNull();
-        result.MainContent.InputStream.ShouldBeSameAs(summary.SkjemaAsPdf.DocumentContent);
-        result.MainContent.DocumentId.ShouldBe(new Guid(MainContentId));
+        var mainContent = result.Content.MainContent.ShouldNotBeNull();
+        mainContent.InputStream.ShouldBeSameAs(summary.SkjemaAsPdf.DocumentContent);
+        mainContent.DocumentId.ShouldBe(new Guid(MainContentId));
     }
 
     [Fact]
@@ -60,9 +61,9 @@ public class AltinnMapperTests
         //act
         var result = summary.MapAltinnSummaryToPostMeldingRequest(_logger);
         //assert
-        result.StructuredData.ShouldNotBeNull();
-        result.StructuredData.InputStream.ShouldBeSameAs(summary.StructuredData!.DocumentContent);
-        result.StructuredData.DocumentId.ShouldBe(new Guid(StructuredDataId));
+        var structuredData = result.Content.StructuredData.ShouldNotBeNull();
+        structuredData.InputStream.ShouldBeSameAs(summary.StructuredData!.DocumentContent);
+        structuredData.DocumentId.ShouldBe(new Guid(StructuredDataId));
     }
 
     [Fact]
@@ -141,8 +142,8 @@ public class AltinnMapperTests
 
         var result = summary.MapAltinnSummaryToPostMeldingRequest(_logger);
 
-        result.MainContent!.FileMetadata.FileName.ShouldBe("main-data.pdf");
-        result.StructuredData!.FileMetadata.FileName.ShouldBe("structured-data.json");
+        result.Content.MainContent!.FileMetadata.FileName.ShouldBe("main-data.pdf");
+        result.Content.StructuredData!.FileMetadata.FileName.ShouldBe("structured-data.json");
         result.Attachments[0].FileMetadata.FileName.ShouldBe($"some-type_{AttachmentId}.pdf");
     }
 
@@ -427,10 +428,11 @@ public class AltinnMapperTests
 
         var result = summary.MapAltinnSummaryToPostMeldingRequest(_logger);
 
-        result.MainContent!.DocumentId.ShouldBeNull();
-        result.MainContent.Tags.Count.ShouldBe(2);
-        result.MainContent.Tags["AltinnId"].ShouldBe("metadata-id");
-        result.MainContent.Tags["AltinnDataType"].ShouldBe("metadata-type");
+        var mainContent = result.Content.MainContent.ShouldNotBeNull();
+        mainContent.DocumentId.ShouldBeNull();
+        mainContent.Tags.Count.ShouldBe(2);
+        mainContent.Tags["AltinnId"].ShouldBe("metadata-id");
+        mainContent.Tags["AltinnDataType"].ShouldBe("metadata-type");
         _logger.ReceivedCalls().ShouldBeEmpty();
     }
 
@@ -456,8 +458,9 @@ public class AltinnMapperTests
 
         var result = summary.MapAltinnSummaryToPostMeldingRequest(_logger);
 
-        result.MainContent!.DocumentId.ShouldBeNull();
-        result.MainContent.Tags.ShouldBeEmpty();
+        var mainContent = result.Content.MainContent.ShouldNotBeNull();
+        mainContent.DocumentId.ShouldBeNull();
+        mainContent.Tags.ShouldBeEmpty();
         _logger.ReceivedCalls().ShouldBeEmpty();
     }
 
@@ -476,8 +479,8 @@ public class AltinnMapperTests
     ) =>
         documentType switch
         {
-            "main" => request.MainContent!.Tags,
-            "structured" => request.StructuredData!.Tags,
+            "main" => request.Content.MainContent!.Tags,
+            "structured" => request.Content.StructuredData!.Tags,
             "attachment" => request.Attachments[0].Tags,
             _ => throw new ArgumentOutOfRangeException(nameof(documentType)),
         };

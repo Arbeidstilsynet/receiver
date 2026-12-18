@@ -115,7 +115,7 @@ public class AltinnControllerTests
             Source = MessageSource.Altinn,
             ApplicationId = appId,
             ReceivedAt = DateTime.UtcNow,
-            MainContentId = Guid.NewGuid(),
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
         };
 
         _altinnRecoveryService

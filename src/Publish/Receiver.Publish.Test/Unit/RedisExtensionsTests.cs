@@ -39,8 +39,7 @@ public class RedisExtensionsTests : IDisposable
         var snapshot = CreateMelding();
         var current = snapshot with
         {
-            MainContentId = Guid.NewGuid(),
-            StructuredDataId = Guid.NewGuid(),
+            Content = new MainContentAndStructuredData<Guid>(Guid.NewGuid(), Guid.NewGuid()),
             AttachmentIds = [Guid.NewGuid()],
             Tags = new() { ["status"] = "updated" },
             InternalTags = new() { ["updated"] = "true" },
@@ -183,6 +182,7 @@ public class RedisExtensionsTests : IDisposable
             ApplicationId = "test-app",
             Source = MessageSource.Altinn,
             ReceivedAt = DateTime.UtcNow,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
         };
 
     public void Dispose() => _services.Dispose();

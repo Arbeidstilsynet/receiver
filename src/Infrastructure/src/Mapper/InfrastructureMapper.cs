@@ -16,7 +16,7 @@ internal class InfrastructureMapper : IRegister
             .NameMatchingStrategy(NameMatchingStrategy.Flexible)
             .Map(target => target.InternalId, src => src.Id)
             .Map(target => target.AltinnAppId, src => src.AppIdentifier)
-            .Map(target => target.SubscriptionId, src => src.SubscriptionId);
+            .Map(target => target.Registration, src => AltinnRegistration.From(src.SubscriptionId));
 
         config
             .NewConfig<SubscriptionEntity, ConsumerManifest>()
@@ -38,8 +38,7 @@ internal class InfrastructureMapper : IRegister
         config
             .NewConfig<MeldingEntity, Domain.Data.Melding>()
             .NameMatchingStrategy(NameMatchingStrategy.Flexible)
-            .Map(target => target.MainContentId, src => src.GetMainContentId())
-            .Map(target => target.StructuredDataId, src => src.GetStructuredDataId())
+            .Map(target => target.Content, src => src.GetContent())
             .Map(target => target.AttachmentIds, src => src.GetAttachmentIds());
 
         config
@@ -79,18 +78,15 @@ file static class MappingExtensions
         return altinnApps.Concat(apiApps).ToList();
     }
 
-    public static Guid? GetMainContentId(this MeldingEntity melding)
+    public static MeldingContent<Guid> GetContent(this MeldingEntity melding)
     {
-        return melding
-            .Documents.FirstOrDefault(d => d.DocumentType == DocumentType.MainContent)
-            ?.Id;
-    }
-
-    public static Guid? GetStructuredDataId(this MeldingEntity melding)
-    {
-        return melding
-            .Documents.FirstOrDefault(d => d.DocumentType == DocumentType.StructuredData)
-            ?.Id;
+        return MeldingContent.From(
+            melding.Documents.FirstOrDefault(d => d.DocumentType == DocumentType.MainContent)?.Id,
+            melding.Documents.FirstOrDefault(d => d.DocumentType == DocumentType.StructuredData)?.Id
+        )
+            ?? throw new InvalidOperationException(
+                $"Melding {melding.Id} has neither a main content nor a structured data document."
+            );
     }
 
     public static List<Guid> GetAttachmentIds(this MeldingEntity melding)
