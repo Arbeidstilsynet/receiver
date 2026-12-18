@@ -6,6 +6,7 @@ using Arbeidstilsynet.Common.AspNetCore.Extensions.Extensions;
 using Arbeidstilsynet.MeldingerReceiver.App.Jobs;
 using Arbeidstilsynet.MeldingerReceiver.App.WebApi;
 using Arbeidstilsynet.MeldingerReceiver.App.WebApi.ModelBinding;
+using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data.Exceptions;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -32,6 +33,17 @@ internal static class StartupExtensions
                     (document, _, _) =>
                     {
                         document.Paths = LowercasePaths(document.Paths);
+                        return Task.CompletedTask;
+                    }
+                )
+                // Union types are emitted as an empty schema; describe the cases explicitly.
+                .AddSchemaTransformer(
+                    (schema, context, _) =>
+                    {
+                        if (context.JsonTypeInfo.Type == typeof(MeldingContent<Guid>))
+                        {
+                            DescribeMeldingContent(schema);
+                        }
                         return Task.CompletedTask;
                     }
                 );
@@ -95,6 +107,30 @@ internal static class StartupExtensions
         }
 
         return lowercased;
+    }
+
+    private static void DescribeMeldingContent(OpenApiSchema schema)
+    {
+        static OpenApiSchema Case(params string[] required) =>
+            new()
+            {
+                Type = JsonSchemaType.Object,
+                AdditionalPropertiesAllowed = false,
+                Required = required.ToHashSet(),
+                Properties = required.ToDictionary(
+                    name => name,
+                    IOpenApiSchema (_) =>
+                        new OpenApiSchema { Type = JsonSchemaType.String, Format = "uuid" }
+                ),
+            };
+
+        schema.Type = null;
+        schema.OneOf =
+        [
+            Case("mainContentId"),
+            Case("structuredDataId"),
+            Case("mainContentId", "structuredDataId"),
+        ];
     }
 
     public static WebApplication AddApi(this WebApplication app, ApiConfiguration apiConfiguration)

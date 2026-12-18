@@ -26,7 +26,10 @@ public class MeldingerAdapterTests
     public async Task FetchStructuredData_WhenStructuredDataIdIsNull_ReturnsDefault()
     {
         // Arrange
-        var melding = CreateTestMelding() with { StructuredDataId = null };
+        var melding = CreateTestMelding() with
+        {
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
+        };
 
         // Act
         var result = await _sut.FetchStructuredData<TestStructuredData>(melding);
@@ -42,7 +45,7 @@ public class MeldingerAdapterTests
         // Arrange
         var melding = CreateTestMelding();
         _meldingerClient
-            .GetDocument(melding.Id, melding.StructuredDataId!.Value)
+            .GetDocument(melding.Id, melding.Content.StructuredDataId!.Value)
             .Returns((Document?)null);
 
         // Act
@@ -70,7 +73,9 @@ public class MeldingerAdapterTests
         // Arrange
         var melding = CreateTestMelding();
         var document = CreateTestDocument() with { ScanResult = DocumentScanResult.Infected };
-        _meldingerClient.GetDocument(melding.Id, melding.StructuredDataId!.Value).Returns(document);
+        _meldingerClient
+            .GetDocument(melding.Id, melding.Content.StructuredDataId!.Value)
+            .Returns(document);
 
         // Act
         var result = await _sut.FetchStructuredData<TestStructuredData>(melding);
@@ -104,7 +109,9 @@ public class MeldingerAdapterTests
                 ContentType = "application/xml",
             },
         };
-        _meldingerClient.GetDocument(melding.Id, melding.StructuredDataId!.Value).Returns(document);
+        _meldingerClient
+            .GetDocument(melding.Id, melding.Content.StructuredDataId!.Value)
+            .Returns(document);
 
         // Act
         var result = await _sut.FetchStructuredData<TestStructuredData>(melding);
@@ -129,9 +136,11 @@ public class MeldingerAdapterTests
         // Arrange
         var melding = CreateTestMelding();
         var document = CreateTestDocument();
-        _meldingerClient.GetDocument(melding.Id, melding.StructuredDataId!.Value).Returns(document);
         _meldingerClient
-            .DownloadDocument(melding.Id, melding.StructuredDataId!.Value)
+            .GetDocument(melding.Id, melding.Content.StructuredDataId!.Value)
+            .Returns(document);
+        _meldingerClient
+            .DownloadDocument(melding.Id, melding.Content.StructuredDataId!.Value)
             .Returns((Stream)null!);
 
         // Act
@@ -156,9 +165,11 @@ public class MeldingerAdapterTests
         // Arrange
         var melding = CreateTestMelding();
         var document = CreateTestDocument();
-        _meldingerClient.GetDocument(melding.Id, melding.StructuredDataId!.Value).Returns(document);
         _meldingerClient
-            .DownloadDocument(melding.Id, melding.StructuredDataId!.Value)
+            .GetDocument(melding.Id, melding.Content.StructuredDataId!.Value)
+            .Returns(document);
+        _meldingerClient
+            .DownloadDocument(melding.Id, melding.Content.StructuredDataId!.Value)
             .Returns(Substitute.For<MemoryStream>());
 
         // Act
@@ -183,12 +194,14 @@ public class MeldingerAdapterTests
         // Arrange
         var melding = CreateTestMelding();
         var document = CreateTestDocument();
-        _meldingerClient.GetDocument(melding.Id, melding.StructuredDataId!.Value).Returns(document);
+        _meldingerClient
+            .GetDocument(melding.Id, melding.Content.StructuredDataId!.Value)
+            .Returns(document);
 
         var invalidJson = "{ invalid json }";
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(invalidJson));
         _meldingerClient
-            .DownloadDocument(melding.Id, melding.StructuredDataId!.Value)
+            .DownloadDocument(melding.Id, melding.Content.StructuredDataId!.Value)
             .Returns(stream);
 
         // Act
@@ -213,12 +226,14 @@ public class MeldingerAdapterTests
         // Arrange
         var melding = CreateTestMelding();
         var document = CreateTestDocument();
-        _meldingerClient.GetDocument(melding.Id, melding.StructuredDataId!.Value).Returns(document);
+        _meldingerClient
+            .GetDocument(melding.Id, melding.Content.StructuredDataId!.Value)
+            .Returns(document);
 
         var nullJson = "null";
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(nullJson));
         _meldingerClient
-            .DownloadDocument(melding.Id, melding.StructuredDataId!.Value)
+            .DownloadDocument(melding.Id, melding.Content.StructuredDataId!.Value)
             .Returns(stream);
 
         // Act
@@ -250,12 +265,14 @@ public class MeldingerAdapterTests
             Value = 42,
         };
 
-        _meldingerClient.GetDocument(melding.Id, melding.StructuredDataId!.Value).Returns(document);
+        _meldingerClient
+            .GetDocument(melding.Id, melding.Content.StructuredDataId!.Value)
+            .Returns(document);
 
         var jsonData = JsonSerializer.Serialize(expectedData);
         using var stream = new MemoryStream(Encoding.UTF8.GetBytes(jsonData));
         _meldingerClient
-            .DownloadDocument(melding.Id, melding.StructuredDataId!.Value)
+            .DownloadDocument(melding.Id, melding.Content.StructuredDataId!.Value)
             .Returns(stream);
 
         // Act
@@ -284,7 +301,9 @@ public class MeldingerAdapterTests
         // Arrange
         var melding = CreateTestMelding();
         var document = CreateTestDocument() with { ScanResult = DocumentScanResult.Unknown };
-        _meldingerClient.GetDocument(melding.Id, melding.StructuredDataId!.Value).Returns(document);
+        _meldingerClient
+            .GetDocument(melding.Id, melding.Content.StructuredDataId!.Value)
+            .Returns(document);
 
         // Act
         var result = await _sut.FetchStructuredData<TestStructuredData>(melding);
@@ -312,8 +331,7 @@ public class MeldingerAdapterTests
             Source = MessageSource.Altinn,
             ApplicationId = "test-app",
             ReceivedAt = DateTime.UtcNow,
-            MainContentId = Guid.NewGuid(),
-            StructuredDataId = Guid.NewGuid(),
+            Content = new MainContentAndStructuredData<Guid>(Guid.NewGuid(), Guid.NewGuid()),
         };
     }
 

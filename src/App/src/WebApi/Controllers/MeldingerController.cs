@@ -50,8 +50,13 @@ public partial class MeldingerController : ControllerBase
             MeldingId = model.MeldingId ?? Guid.NewGuid(),
             Source = MessageSource.Api,
             ApplicationReference = model.ApplicationId,
-            MainContent = model.MainContent?.ToUploadDocumentRequest(),
-            StructuredData = model.StructuredData?.ToUploadDocumentRequest(),
+            // PostMeldingBodyValidator guarantees at least one of them.
+            Content = MeldingContent
+                .From(
+                    model.MainContent?.ToUploadDocumentRequest(),
+                    model.StructuredData?.ToUploadDocumentRequest()
+                )!
+                .Value,
             Attachments = model.Attachments.Select(a => a.ToUploadDocumentRequest()).ToList(),
             Metadata = model.Metadata,
         };

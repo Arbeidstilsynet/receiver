@@ -44,6 +44,7 @@ public class PostMeldingBodyFormBindingTests
                     Source = request.Source,
                     ApplicationId = request.ApplicationReference,
                     ReceivedAt = DateTime.UtcNow,
+                    Content = new MainContentOnly<Guid>(Guid.NewGuid()),
                 };
             });
     }
@@ -135,7 +136,7 @@ public class PostMeldingBodyFormBindingTests
         response.StatusCode.ShouldBe(HttpStatusCode.OK);
         _received!.ApplicationReference.ShouldBe("ulykkesvarsel");
         _received.Metadata.ShouldBe(ExpectedMetadata, ignoreOrder: true);
-        _received.MainContent!.FileMetadata.FileName.ShouldBe("melding.pdf");
+        _received.Content.MainContent!.FileMetadata.FileName.ShouldBe("melding.pdf");
         _received.Attachments.Select(a => a.FileMetadata.FileName).ShouldBe(["a.txt", "b.txt"]);
     }
 

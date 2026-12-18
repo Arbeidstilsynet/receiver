@@ -35,14 +35,16 @@ public class MeldingerRepositoryWriteTests : TestBed<InfrastructureAdapterWriteT
             ApplicationId = "altinn-app",
             ReceivedAt = DateTime.Now,
             Source = MessageSource.Altinn,
-            MainDocumentData = new DocumentStorageDto
-            {
-                DocumentId = Guid.NewGuid(),
-                InternalDocumentReference = Guid.NewGuid().ToString(),
-                ContentType = "content-type",
-                FileName = "file1",
-                ScanResult = DocumentScanResult.Clean,
-            },
+            Content = new MainContentOnly<DocumentStorageDto>(
+                new DocumentStorageDto
+                {
+                    DocumentId = Guid.NewGuid(),
+                    InternalDocumentReference = Guid.NewGuid().ToString(),
+                    ContentType = "content-type",
+                    FileName = "file1",
+                    ScanResult = DocumentScanResult.Clean,
+                }
+            ),
             AttachmentData =
             [
                 new DocumentStorageDto
@@ -88,6 +90,16 @@ public class MeldingerRepositoryWriteTests : TestBed<InfrastructureAdapterWriteT
             ApplicationId = "altinn-app",
             ReceivedAt = DateTime.Now,
             Source = MessageSource.Altinn,
+            Content = new StructuredDataOnly<DocumentStorageDto>(
+                new DocumentStorageDto
+                {
+                    DocumentId = Guid.NewGuid(),
+                    InternalDocumentReference = Guid.NewGuid().ToString(),
+                    ContentType = "application/json",
+                    FileName = "structured-data.json",
+                    ScanResult = DocumentScanResult.Clean,
+                }
+            ),
             AttachmentData =
             [
                 new DocumentStorageDto

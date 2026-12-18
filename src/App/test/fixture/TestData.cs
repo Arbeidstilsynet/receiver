@@ -45,8 +45,13 @@ public static class TestData
                 f => f.Make(f.Random.Int(1, 5), () => CreateUploadDocumentRequestFaker().Generate())
             )
             .RuleFor(r => r.Metadata, f => f.CreateDictionary())
-            .RuleFor(r => r.MainContent, f => CreateUploadDocumentRequestFaker().Generate())
-            .RuleFor(r => r.StructuredData, f => CreateUploadDocumentRequestFaker().Generate());
+            .RuleFor(
+                r => r.Content,
+                f => new MainContentAndStructuredData<UploadDocumentRequest>(
+                    CreateUploadDocumentRequestFaker().Generate(),
+                    CreateUploadDocumentRequestFaker().Generate()
+                )
+            );
 
     public static Faker<AltinnSubscription> CreateSubscriptionFaker() =>
         CreateFaker<AltinnSubscription>().UseSeed(1337);

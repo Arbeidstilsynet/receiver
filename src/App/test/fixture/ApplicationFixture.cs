@@ -183,28 +183,32 @@ public class ApplicationFixture : WebApplicationFactory<IAssemblyInfo>, IAsyncLi
         {
             MeldingId = KnownMeldingId,
             ApplicationReference = KnownApplicationId,
-            MainContent = new UploadDocumentRequest
-            {
-                DocumentId = KnownMeldingId, // Using MeldingId as DocumentId for simplicity
-                FileMetadata = new FileMetadata
+            Content = new MainContentAndStructuredData<UploadDocumentRequest>(
+                new UploadDocumentRequest
                 {
-                    FileName = "main-content.txt",
-                    ContentType = "text/plain",
+                    DocumentId = KnownMeldingId, // Using MeldingId as DocumentId for simplicity
+                    FileMetadata = new FileMetadata
+                    {
+                        FileName = "main-content.txt",
+                        ContentType = "text/plain",
+                    },
+                    InputStream = new MemoryStream(Encoding.UTF8.GetBytes(KnownDocumentContent)),
+                    ScanResult = DocumentScanResult.Clean,
                 },
-                InputStream = new MemoryStream(Encoding.UTF8.GetBytes(KnownDocumentContent)),
-                ScanResult = DocumentScanResult.Clean,
-            },
-            StructuredData = new UploadDocumentRequest()
-            {
-                DocumentId = KnownStructuredDataId,
-                FileMetadata = new FileMetadata
+                new UploadDocumentRequest()
                 {
-                    FileName = "structured-data.json",
-                    ContentType = "application/json",
-                },
-                InputStream = new MemoryStream(Encoding.UTF8.GetBytes("{ \"key\": \"value\" }")),
-                ScanResult = DocumentScanResult.Clean,
-            },
+                    DocumentId = KnownStructuredDataId,
+                    FileMetadata = new FileMetadata
+                    {
+                        FileName = "structured-data.json",
+                        ContentType = "application/json",
+                    },
+                    InputStream = new MemoryStream(
+                        Encoding.UTF8.GetBytes("{ \"key\": \"value\" }")
+                    ),
+                    ScanResult = DocumentScanResult.Clean,
+                }
+            ),
             Attachments =
             [
                 new UploadDocumentRequest

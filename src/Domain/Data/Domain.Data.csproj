@@ -4,6 +4,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Unions on net10.0 (with UnionPolyfill.cs) -->
+    <LangVersion>15</LangVersion>
     <RootNamespace>Arbeidstilsynet.MeldingerReceiver.Domain.Data</RootNamespace>
     <AssemblyName>MeldingerReceiver.Domain.Data</AssemblyName>
   </PropertyGroup>

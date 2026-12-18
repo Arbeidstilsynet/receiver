@@ -15,6 +15,7 @@ public class MeldingExtensionTests
             Source = MessageSource.Api,
             ApplicationId = "test",
             ReceivedAt = DateTime.Now,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
             Tags = [],
         };
         //act
@@ -34,6 +35,7 @@ public class MeldingExtensionTests
             Source = MessageSource.Api,
             ApplicationId = "test",
             ReceivedAt = DateTime.Now,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
             Tags = [],
         };
         //act
@@ -53,6 +55,7 @@ public class MeldingExtensionTests
             Source = MessageSource.Api,
             ApplicationId = "test",
             ReceivedAt = DateTime.Now,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
             Tags = [],
         };
         //act
@@ -72,6 +75,7 @@ public class MeldingExtensionTests
             Source = MessageSource.Api,
             ApplicationId = "test",
             ReceivedAt = DateTime.Now,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
             Tags = [],
         };
         //act

@@ -21,24 +21,26 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
         MeldingId = Guid.NewGuid(),
         Source = MessageSource.Altinn,
         ApplicationReference = "test-app",
-        MainContent = new UploadDocumentRequest
-        {
-            FileMetadata = new FileMetadata
+        Content = new MainContentAndStructuredData<UploadDocumentRequest>(
+            new UploadDocumentRequest
             {
-                FileName = "main-content.pdf",
-                ContentType = "application/pdf",
+                FileMetadata = new FileMetadata
+                {
+                    FileName = "main-content.pdf",
+                    ContentType = "application/pdf",
+                },
+                InputStream = new MemoryStream(),
             },
-            InputStream = new MemoryStream(),
-        },
-        StructuredData = new UploadDocumentRequest()
-        {
-            FileMetadata = new FileMetadata
+            new UploadDocumentRequest()
             {
-                FileName = "structured-data.json",
-                ContentType = "application/json",
-            },
-            InputStream = new MemoryStream(),
-        },
+                FileMetadata = new FileMetadata
+                {
+                    FileName = "structured-data.json",
+                    ContentType = "application/json",
+                },
+                InputStream = new MemoryStream(),
+            }
+        ),
     };
 
     private readonly IDocumentStorage _documentStorage = Substitute.For<IDocumentStorage>();
@@ -161,15 +163,17 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
                 },
             ],
         };
+        var mainContent = request.Content.MainContent!;
+        var structuredData = request.Content.StructuredData!;
         var mainContentUploadResponse = new UploadResponse
         {
             PersistedDocument = new DocumentStorageDto
             {
                 DocumentId = Guid.NewGuid(),
                 InternalDocumentReference = "/a/b/c",
-                FileName = request.MainContent!.FileMetadata.FileName,
-                ContentType = request.MainContent.FileMetadata.ContentType,
-                ScanResult = request.MainContent.ScanResult,
+                FileName = mainContent.FileMetadata.FileName,
+                ContentType = mainContent.FileMetadata.ContentType,
+                ScanResult = mainContent.ScanResult,
             },
         };
         var structuredDataUploadResponse = new UploadResponse
@@ -178,9 +182,9 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
             {
                 DocumentId = Guid.NewGuid(),
                 InternalDocumentReference = "/a/b/structured",
-                FileName = request.StructuredData!.FileMetadata.FileName,
-                ContentType = request.StructuredData.FileMetadata.ContentType,
-                ScanResult = request.StructuredData.ScanResult,
+                FileName = structuredData.FileMetadata.FileName,
+                ContentType = structuredData.FileMetadata.ContentType,
+                ScanResult = structuredData.ScanResult,
             },
         };
         var attachmentUploadResponse = new UploadResponse
@@ -196,13 +200,13 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
         };
         _documentStorage
             .Upload(
-                Arg.Is<UploadRequest>(i => i.InputStream == request.MainContent.InputStream),
+                Arg.Is<UploadRequest>(i => i.InputStream == mainContent.InputStream),
                 Arg.Any<CancellationToken>()
             )
             .Returns(mainContentUploadResponse);
         _documentStorage
             .Upload(
-                Arg.Is<UploadRequest>(i => i.InputStream == request.StructuredData.InputStream),
+                Arg.Is<UploadRequest>(i => i.InputStream == structuredData.InputStream),
                 Arg.Any<CancellationToken>()
             )
             .Returns(structuredDataUploadResponse);
@@ -212,6 +216,11 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
                 Arg.Any<CancellationToken>()
             )
             .Returns(attachmentUploadResponse);
+        MeldingContent<DocumentStorageDto> expectedContent =
+            new MainContentAndStructuredData<DocumentStorageDto>(
+                mainContentUploadResponse.PersistedDocument,
+                structuredDataUploadResponse.PersistedDocument
+            );
         //act
         await _sut.ProcessMelding(request, TestContext.Current.CancellationToken);
         //assert
@@ -225,8 +234,7 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
                     i.Id == request.MeldingId
                     && i.ApplicationId == request.ApplicationReference
                     && i.Source == request.Source
-                    && i.MainDocumentData == mainContentUploadResponse.PersistedDocument
-                    && i.StructuredData == structuredDataUploadResponse.PersistedDocument
+                    && i.Content.Equals(expectedContent)
                     && i.AttachmentData[0] == attachmentUploadResponse.PersistedDocument
                     && i.Tags == request.Metadata
                 ),
@@ -260,6 +268,8 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
     {
         // Arrange
         var request = SampleMeldingRequest;
+        var mainContent = request.Content.MainContent!;
+        var structuredData = request.Content.StructuredData!;
         _postMeldingPersistedAction
             .RunPostActionFor(Arg.Any<Melding>(), TestContext.Current.CancellationToken)
             .Throws(new Exception("Test exception"));
@@ -270,7 +280,7 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
 
         _documentStorage
             .Upload(
-                Arg.Is<UploadRequest>(i => i.InputStream == request.MainContent!.InputStream),
+                Arg.Is<UploadRequest>(i => i.InputStream == mainContent.InputStream),
                 Arg.Any<CancellationToken>()
             )
             .Returns(
@@ -280,15 +290,15 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
                     {
                         DocumentId = Guid.NewGuid(),
                         InternalDocumentReference = "/a/b/c",
-                        ContentType = SampleMeldingRequest.MainContent!.FileMetadata.ContentType,
-                        FileName = SampleMeldingRequest.MainContent.FileMetadata.FileName,
-                        ScanResult = SampleMeldingRequest.MainContent.ScanResult,
+                        ContentType = mainContent.FileMetadata.ContentType,
+                        FileName = mainContent.FileMetadata.FileName,
+                        ScanResult = mainContent.ScanResult,
                     },
                 }
             );
         _documentStorage
             .Upload(
-                Arg.Is<UploadRequest>(i => i.InputStream == request.StructuredData!.InputStream),
+                Arg.Is<UploadRequest>(i => i.InputStream == structuredData.InputStream),
                 Arg.Any<CancellationToken>()
             )
             .Returns(
@@ -298,9 +308,9 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
                     {
                         DocumentId = Guid.NewGuid(),
                         InternalDocumentReference = "/a/b/structured",
-                        ContentType = SampleMeldingRequest.StructuredData!.FileMetadata.ContentType,
-                        FileName = SampleMeldingRequest.StructuredData.FileMetadata.FileName,
-                        ScanResult = SampleMeldingRequest.StructuredData.ScanResult,
+                        ContentType = structuredData.FileMetadata.ContentType,
+                        FileName = structuredData.FileMetadata.FileName,
+                        ScanResult = structuredData.ScanResult,
                     },
                 }
             );
@@ -336,18 +346,39 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
     }
 
     [Fact]
-    public async Task ProcessMelding_WhenCalledWithNoContent_ShouldPersistMelding()
+    public async Task ProcessMelding_WhenCalledWithOnlyStructuredData_PersistsStructuredDataOnly()
     {
         //arrange
+        var structuredData = SampleMeldingRequest.Content.StructuredData!;
         var request = SampleMeldingRequest with
         {
-            MainContent = null,
-            StructuredData = null,
+            Content = new StructuredDataOnly<UploadDocumentRequest>(structuredData),
             Attachments = [],
         };
+        var structuredDataUploadResponse = new UploadResponse
+        {
+            PersistedDocument = new DocumentStorageDto
+            {
+                DocumentId = Guid.NewGuid(),
+                InternalDocumentReference = "/a/b/structured",
+                FileName = structuredData.FileMetadata.FileName,
+                ContentType = structuredData.FileMetadata.ContentType,
+                ScanResult = structuredData.ScanResult,
+            },
+        };
+        _documentStorage
+            .Upload(Arg.Any<UploadRequest>(), Arg.Any<CancellationToken>())
+            .Returns(structuredDataUploadResponse);
+        MeldingContent<DocumentStorageDto> expectedContent =
+            new StructuredDataOnly<DocumentStorageDto>(
+                structuredDataUploadResponse.PersistedDocument
+            );
         //act
         await _sut.ProcessMelding(request, TestContext.Current.CancellationToken);
         //assert
+        await _documentStorage
+            .Received(1)
+            .Upload(Arg.Any<UploadRequest>(), Arg.Any<CancellationToken>());
         await _meldingRepository
             .Received(1)
             .CreateMelding(
@@ -355,8 +386,7 @@ public class MeldingServiceTests : TestBed<DomainLogicTestFixture>
                     i.Id == request.MeldingId
                     && i.ApplicationId == request.ApplicationReference
                     && i.Source == request.Source
-                    && i.MainDocumentData == null
-                    && i.StructuredData == null
+                    && i.Content.Equals(expectedContent)
                     && i.AttachmentData.Count == 0
                     && i.Tags == request.Metadata
                 ),

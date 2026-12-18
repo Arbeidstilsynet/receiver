@@ -56,6 +56,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             Id = Guid.NewGuid(),
             ReceivedAt = DateTime.Now,
             Source = MessageSource.Altinn,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
         };
         await _testDatabase.StreamAddAsync(
             IConstants.Stream.StreamName,
@@ -95,6 +96,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             Id = Guid.NewGuid(),
             ReceivedAt = DateTime.Now,
             Source = MessageSource.Altinn,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
         };
         await _testDatabase.StreamAddAsync(
             IConstants.Stream.StreamName,
@@ -131,6 +133,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             Id = Guid.NewGuid(),
             ReceivedAt = DateTime.Now,
             Source = MessageSource.Altinn,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
         };
         await _testDatabase.StreamAddAsync(
             IConstants.Stream.StreamName,
@@ -173,6 +176,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             Id = Guid.NewGuid(),
             ReceivedAt = DateTime.Now,
             Source = MessageSource.Altinn,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
         };
         await _testDatabase.StreamAddAsync(
             IConstants.Stream.StreamName,
@@ -212,6 +216,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
             Id = Guid.NewGuid(),
             ReceivedAt = DateTime.Now,
             Source = MessageSource.Altinn,
+            Content = new MainContentOnly<Guid>(Guid.NewGuid()),
         };
         var messageId = await _testDatabase.StreamAddAsync(
             IConstants.Stream.StreamName,
@@ -259,6 +264,7 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
                 Id = Guid.NewGuid(),
                 ReceivedAt = DateTime.UtcNow,
                 Source = MessageSource.Altinn,
+                Content = new MainContentOnly<Guid>(Guid.NewGuid()),
             };
             var id = await _testDatabase.StreamAddAsync(
                 IConstants.Stream.StreamName,

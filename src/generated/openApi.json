@@ -1906,7 +1906,8 @@
           "id",
           "source",
           "applicationId",
-          "receivedAt"
+          "receivedAt",
+          "content"
         ],
         "type": "object",
         "properties": {
@@ -1936,19 +1937,8 @@
               "type": "string"
             }
           },
-          "mainContentId": {
-            "type": [
-              "null",
-              "string"
-            ],
-            "format": "uuid"
-          },
-          "structuredDataId": {
-            "type": [
-              "null",
-              "string"
-            ],
-            "format": "uuid"
+          "content": {
+            "$ref": "#/components/schemas/MeldingContentOfGuid"
           },
           "attachmentIds": {
             "type": "array",
@@ -1958,6 +1948,54 @@
             }
           }
         }
+      },
+      "MeldingContentOfGuid": {
+        "oneOf": [
+          {
+            "required": [
+              "mainContentId"
+            ],
+            "type": "object",
+            "properties": {
+              "mainContentId": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "required": [
+              "structuredDataId"
+            ],
+            "type": "object",
+            "properties": {
+              "structuredDataId": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "required": [
+              "mainContentId",
+              "structuredDataId"
+            ],
+            "type": "object",
+            "properties": {
+              "mainContentId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "structuredDataId": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
       },
       "MessageSource": {
         "enum": [

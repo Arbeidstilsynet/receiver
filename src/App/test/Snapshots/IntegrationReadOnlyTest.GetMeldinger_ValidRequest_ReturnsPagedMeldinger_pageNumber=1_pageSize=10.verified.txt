@@ -13,8 +13,12 @@
         5: inventore
       },
       InternalTags: null,
-      MainContentId: Guid_2,
-      StructuredDataId: Guid_3,
+      Content: {
+        Value: {
+          MainContent: Guid_2,
+          StructuredData: Guid_3
+        }
+      },
       AttachmentIds: [
         Guid_4,
         Guid_5,
@@ -34,8 +38,12 @@
         5: laboriosam
       },
       InternalTags: null,
-      MainContentId: Guid_8,
-      StructuredDataId: Guid_9,
+      Content: {
+        Value: {
+          MainContent: Guid_8,
+          StructuredData: Guid_9
+        }
+      },
       AttachmentIds: [
         Guid_10,
         Guid_11
@@ -54,8 +62,12 @@
         5: ea
       },
       InternalTags: null,
-      MainContentId: Guid_13,
-      StructuredDataId: Guid_14,
+      Content: {
+        Value: {
+          MainContent: Guid_13,
+          StructuredData: Guid_14
+        }
+      },
       AttachmentIds: [
         Guid_15
       ]
@@ -73,8 +85,12 @@
         5: odit
       },
       InternalTags: null,
-      MainContentId: Guid_16,
-      StructuredDataId: Guid_17,
+      Content: {
+        Value: {
+          MainContent: Guid_16,
+          StructuredData: Guid_17
+        }
+      },
       AttachmentIds: [
         Guid_18,
         Guid_19

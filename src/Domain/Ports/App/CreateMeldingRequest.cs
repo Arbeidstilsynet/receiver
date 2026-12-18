@@ -10,9 +10,7 @@ public record CreateMeldingRequest
 
     public required string ApplicationReference { get; init; }
 
-    public UploadDocumentRequest? MainContent { get; init; }
-
-    public UploadDocumentRequest? StructuredData { get; init; }
+    public required MeldingContent<UploadDocumentRequest> Content { get; init; }
     public List<UploadDocumentRequest> Attachments { get; init; } = [];
     public Dictionary<string, string> Metadata { get; init; } = new();
 }

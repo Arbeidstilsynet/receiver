@@ -5,10 +5,13 @@
   ReceivedAt: DateTime_1,
   Tags: null,
   InternalTags: null,
-  MainContentId: null,
-  StructuredDataId: null,
+  Content: {
+    Value: {
+      StructuredData: Guid_2
+    }
+  },
   AttachmentIds: [
-    Guid_2,
-    Guid_3
+    Guid_3,
+    Guid_4
   ]
 }
