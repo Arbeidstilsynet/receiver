@@ -227,6 +227,164 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
         (await _db.KeyExistsAsync(MigratedKey("new"))).ShouldBeFalse();
     }
 
+    [Fact]
+    public async Task TrimAcknowledged_DeletesAcknowledgedEntriesOlderThanCutoff()
+    {
+        // Arrange
+        var ids = await AddEntries(1000, 2000, 3000, 4000, 5000);
+        await ReadAndAcknowledge("a", 5, ids);
+
+        // Act
+        var result = await _sut.TrimAcknowledged(
+            DateTimeOffset.FromUnixTimeMilliseconds(3500),
+            TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        result.DeletedCount.ShouldBe(3);
+        result.BlockingConsumerGroups.ShouldBeEmpty();
+        (await RemainingIds()).ShouldBe(["4000-0", "5000-0"]);
+    }
+
+    [Fact]
+    public async Task TrimAcknowledged_KeepsOldestPendingEntryAndEverythingAfterIt()
+    {
+        // Arrange: "a" has not acknowledged 2000, "b" has acknowledged everything
+        var ids = await AddEntries(1000, 2000, 3000, 4000, 5000);
+        await ReadAndAcknowledge("a", 5, ids.Where(id => id != "2000-0"));
+        await ReadAndAcknowledge("b", 5, ids);
+
+        // Act
+        var result = await _sut.TrimAcknowledged(
+            DateTimeOffset.FromUnixTimeMilliseconds(3500),
+            TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        result.DeletedCount.ShouldBe(1);
+        result.BlockingConsumerGroups.ShouldBe(["a"]);
+        (await RemainingIds()).ShouldBe(["2000-0", "3000-0", "4000-0", "5000-0"]);
+    }
+
+    [Fact]
+    public async Task TrimAcknowledged_KeepsUndeliveredEntries()
+    {
+        // Arrange: "a" has only read and acknowledged 1000
+        var ids = await AddEntries(1000, 2000, 3000, 4000);
+        await ReadAndAcknowledge("a", 1, ids);
+
+        // Act
+        var result = await _sut.TrimAcknowledged(
+            DateTimeOffset.FromUnixTimeMilliseconds(3500),
+            TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        result.DeletedCount.ShouldBe(1);
+        result.BlockingConsumerGroups.ShouldBe(["a"]);
+        (await RemainingIds()).ShouldBe(["2000-0", "3000-0", "4000-0"]);
+    }
+
+    [Fact]
+    public async Task TrimAcknowledged_WhenGroupHasReadEverything_DeletesAllOldEntries()
+    {
+        // Arrange: no new entries since the cut-off; the group's next entry doesn't exist yet
+        var ids = await AddEntries(1000, 2000);
+        await ReadAndAcknowledge("a", 2, ids);
+
+        // Act
+        var result = await _sut.TrimAcknowledged(
+            DateTimeOffset.FromUnixTimeMilliseconds(10_000),
+            TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        result.DeletedCount.ShouldBe(2);
+        result.BlockingConsumerGroups.ShouldBeEmpty();
+        (await RemainingIds()).ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task TrimAcknowledged_WithoutGroups_DeletesByAge()
+    {
+        // Arrange
+        await AddEntries(1000, 2000, 3000);
+
+        // Act
+        var result = await _sut.TrimAcknowledged(
+            DateTimeOffset.FromUnixTimeMilliseconds(2500),
+            TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        result.DeletedCount.ShouldBe(2);
+        (await RemainingIds()).ShouldBe(["3000-0"]);
+    }
+
+    [Fact]
+    public async Task TrimAcknowledged_WhenStreamDoesNotExist_DeletesNothing()
+    {
+        // Act
+        var result = await _sut.TrimAcknowledged(
+            DateTimeOffset.UtcNow,
+            TestContext.Current.CancellationToken
+        );
+
+        // Assert
+        result.DeletedCount.ShouldBe(0);
+        result.BlockingConsumerGroups.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task TrimAcknowledged_WhenCalledConcurrently_DeletesEachEntryOnce()
+    {
+        // Arrange: "a" has not acknowledged 3000
+        var ids = await AddEntries(1000, 2000, 3000, 4000, 5000);
+        await ReadAndAcknowledge("a", 5, ids.Where(id => id != "3000-0"));
+
+        // Act
+        var results = await Task.WhenAll(
+            Enumerable
+                .Range(0, 4)
+                .Select(_ =>
+                    _sut.TrimAcknowledged(
+                        DateTimeOffset.FromUnixTimeMilliseconds(4500),
+                        TestContext.Current.CancellationToken
+                    )
+                )
+        );
+
+        // Assert
+        results.Sum(r => r.DeletedCount).ShouldBe(2);
+        (await RemainingIds()).ShouldBe(["3000-0", "4000-0", "5000-0"]);
+    }
+
+    private async Task<List<string>> AddEntries(params long[] timestamps)
+    {
+        var ids = new List<string>();
+        foreach (var timestamp in timestamps)
+        {
+            ids.Add(
+                (await _db.StreamAddAsync(_streamName, "melding", "m", $"{timestamp}-0")).ToString()
+            );
+        }
+        return ids;
+    }
+
+    private async Task ReadAndAcknowledge(string group, int count, IEnumerable<string> ack)
+    {
+        await _db.StreamCreateConsumerGroupAsync(_streamName, group, "0-0");
+        await _db.StreamReadGroupAsync(_streamName, group, "consumer_1", ">", count);
+        var toAcknowledge = ack.Select(id => (ValkeyValue)id).ToArray();
+        if (toAcknowledge.Length > 0)
+        {
+            await _db.StreamAcknowledgeAsync(_streamName, group, toAcknowledge);
+        }
+    }
+
+    private async Task<List<string>> RemainingIds() =>
+        (await _db.StreamRangeAsync(_streamName, "-", "+")).Select(e => e.Id.ToString()).ToList();
+
     private string DeadLetterQueue(string consumerName) => $"{{{_streamName}}}:dlq:{consumerName}";
 
     private string MigratedKey(string consumerName) =>

@@ -4,6 +4,7 @@ using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.App;
 using Mapster;
 using MapsterMapper;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 
 // ReSharper disable once CheckNamespace
@@ -27,6 +28,12 @@ public class DomainConfiguration
 
     [Required]
     public virtual required bool RequireAltinnDeletionOnUnsubscribe { get; init; }
+
+    /// <summary>
+    /// How long acknowledged melding notifications are kept on the stream before the nightly retention job deletes
+    /// them. Entries that a consumer group has not acknowledged are never deleted. Null or zero disables retention.
+    /// </summary>
+    public virtual TimeSpan? StreamRetention { get; init; } = TimeSpan.FromDays(90);
 }
 
 public static class DependencyInjection
@@ -41,6 +48,8 @@ public static class DependencyInjection
         services.AddScoped<IMeldingService, MeldingService>();
         services.AddScoped<IDocumentService, DocumentService>();
         services.AddScoped<ISubscriptionService, SubscriptionService>();
+        services.AddScoped<IStreamRetentionService, StreamRetentionService>();
+        services.TryAddSingleton(TimeProvider.System);
         return services;
     }
 

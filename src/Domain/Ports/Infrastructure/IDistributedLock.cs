@@ -22,7 +22,8 @@ public interface IDistributedLock
 public static class DistributedLockNames
 {
     /// <summary>
-    /// Serializes changes to consumer registrations, their Altinn subscriptions and consumer groups.
+    /// Serializes changes to consumer registrations, their Altinn subscriptions and consumer groups, and
+    /// stream retention runs (which read the consumer group state).
     /// </summary>
     public const string Subscriptions = "receiver:subscriptions";
 

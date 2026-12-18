@@ -153,6 +153,21 @@ internal static class StartupExtensions
                             .EndingDailyAfterCount(8)
                     )
             );
+
+            // Clustered: each firing runs on one replica. RequestRecovery re-runs it on another replica if the
+            // executing one dies; a firing missed while all replicas were down runs once on startup.
+            q.AddJob<StreamRetentionJob>(opts =>
+                opts.WithIdentity(StreamRetentionJob.Key).RequestRecovery()
+            );
+            q.AddTrigger(opts =>
+                opts.ForJob(StreamRetentionJob.Key)
+                    .WithIdentity("StreamRetentionJob-trigger")
+                    // Daily at 03:00 Norwegian time
+                    .WithCronSchedule("0 0 3 * * ?", s =>
+                        s.InTimeZone(TimeZoneInfo.FindSystemTimeZoneById("Europe/Oslo"))
+                            .WithMisfireInstruction(CronTriggerMisfireInstruction.FireAndProceed)
+                    )
+            );
         });
         services.AddQuartzHostedService(q =>
         {

@@ -70,8 +70,24 @@ Rename runbook:
 
 Subscription changes are serialized (see below), but a still-running old app re-registers itself through
 `POST /subscriptions` after the rename and recreates the old group. The copy keeps the delivered position, but delivery counts of pending
-messages are reset, and pending entries that were already removed from the stream are lost.
+messages are reset. Stream retention never deletes pending entries.
 These operations rely on cluster network access restrictions, not endpoint authentication.
+
+## Stream retention
+
+The `meldinger-receiver` stream keeps a melding notification for `Domain__StreamRetention` (default 90 days)
+**after** it was added, and only deletes it once **every** consumer group has acknowledged it. The Quartz job
+`StreamRetentionJob` runs nightly at 03:00 (Europe/Oslo):
+
+1. it computes the cut-off as the oldest of: now − retention, the oldest pending (unacknowledged) entry of each
+   group, and the first undelivered entry of each group;
+2. it deletes everything before the cut-off with `XTRIM MINID` (stream IDs are millisecond timestamps).
+
+A consumer group that has unacknowledged or undelivered entries older than the retention keeps those entries,
+and everything after them, on the stream. Such a group is logged as a warning and counted in
+`meldinger_stream_retention_blocked_count` (tag `consumerGroup`). Delete or rename an abandoned consumer so it no
+longer blocks retention. `meldinger_stream_retention_deleted_count` counts the deleted entries.
+Dead-letter queues are not trimmed: dead letters stay until they are redriven or deleted.
 
 ## Running multiple replicas
 
@@ -97,7 +113,11 @@ Receiver:
   request for an already stored melding, it runs the post actions again, so the stream notification is
   at-least-once. The notification is sent before the Altinn instance is completed, and a failed post action skips
   the rest, so a melding whose notification failed stays non-completed and is picked up by the recovery job.
-- The Quartz recovery job runs clustered, on one replica per firing.
+- The Quartz jobs run clustered, on one replica per firing. The stream retention job additionally
+  disallows concurrent execution, requests recovery (another replica re-runs it if the executing one dies),
+  fires once after a missed run, and holds the `receiver:subscriptions` lock while it reads the consumer
+  groups and trims. A run that can't get the lock within a minute is skipped until the next night. Trimming is
+  idempotent, so overlapping runs never delete unacknowledged entries.
 
 `Arbeidstilsynet.Receiver` client:
 

@@ -1,5 +1,6 @@
 using System.Diagnostics.Metrics;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Data;
+using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.App;
 
 namespace Arbeidstilsynet.MeldingerReceiver.App.WebApi;
 
@@ -14,6 +15,10 @@ public class ApiMeters
     private readonly Counter<int> _meldingProcessedCounter;
 
     private readonly Histogram<double> _meldingRequestDuration;
+
+    private readonly Counter<long> _streamRetentionDeletedCounter;
+
+    private readonly Counter<int> _streamRetentionBlockedCounter;
 
     public ApiMeters(IMeterFactory meterFactory)
     {
@@ -42,6 +47,30 @@ public class ApiMeters
             "ms",
             "Request duration in milliseconds"
         );
+
+        _streamRetentionDeletedCounter = _meter.CreateCounter<long>(
+            "meldinger_stream_retention_deleted_count",
+            "meldinger",
+            "Counts the acknowledged melding notifications deleted from the stream by the retention job"
+        );
+
+        _streamRetentionBlockedCounter = _meter.CreateCounter<int>(
+            "meldinger_stream_retention_blocked_count",
+            "runs",
+            "Counts the retention runs in which a consumer group kept entries older than the retention"
+        );
+    }
+
+    public void StreamRetentionApplied(StreamRetentionResult result)
+    {
+        _streamRetentionDeletedCounter.Add(result.DeletedCount);
+        foreach (var consumerGroup in result.BlockingConsumerGroups)
+        {
+            _streamRetentionBlockedCounter.Add(
+                1,
+                new KeyValuePair<string, object?>("consumerGroup", consumerGroup)
+            );
+        }
     }
 
     public void MeldingReceived(MessageSource Source, string AppId)
