@@ -12,12 +12,17 @@ internal class SubscriptionService(
     IAltinnRegistrationService altinnService,
     ISubscriptionsRepository subscriptionsRepository,
     IConsumerGroupService consumerGroupService,
+    IDistributedLock distributedLock,
     IOptions<DomainConfiguration> domainConfiguration,
     ILogger<SubscriptionService> logger
 ) : ISubscriptionService
 {
     public async Task<ConsumerManifest> CreateSubscription(ConsumerManifest request)
     {
+        // Every replica of a consumer registers itself on startup, so registrations for the same consumer race.
+        await using var subscriptionsLock = await distributedLock.Acquire(
+            DistributedLockNames.Subscriptions
+        );
         var existingManifest = await subscriptionsRepository.GetPersistedSubscription(
             request.ConsumerName
         );
@@ -30,14 +35,7 @@ internal class SubscriptionService(
             }
 
             // Delete old
-            foreach (
-                var altinnApp in existingManifest.AppRegistrations.Where(s =>
-                    s.MessageSource == MessageSource.Altinn
-                )
-            )
-            {
-                await UnsubscribeAltinnApp(altinnApp.AppId);
-            }
+            await UnsubscribeAltinnAppsNotUsedByOthers(existingManifest);
             await subscriptionsRepository.DeleteSubscription(existingManifest);
         }
 
@@ -65,57 +63,45 @@ internal class SubscriptionService(
     )
     {
         using var activity = Tracer.Source.StartActivity();
+        await using var subscriptionsLock = await distributedLock.Acquire(
+            DistributedLockNames.Subscriptions,
+            cancellationToken: cancellationToken
+        );
 
         var existingManifest = await subscriptionsRepository.GetPersistedSubscription(consumerName);
         var groupInfo = await consumerGroupService.GetGroupInfo(consumerName, cancellationToken);
+        var deadLetterCount = await consumerGroupService.CountDeadLetters(
+            consumerName,
+            cancellationToken
+        );
+        var pendingMessageCount = groupInfo?.PendingMessageCount ?? 0;
 
-        if (existingManifest == null && groupInfo == null)
+        if (existingManifest == null && groupInfo == null && deadLetterCount == 0)
         {
             throw new ConsumerNotFoundException(consumerName);
         }
 
-        if (groupInfo is { PendingMessageCount: > 0 } && !force)
+        if ((pendingMessageCount > 0 || deadLetterCount > 0) && !force)
         {
             throw new ConsumerConflictException(
-                $"Consumer '{consumerName}' has {groupInfo.PendingMessageCount} unacknowledged message(s). Use force=true to delete anyway."
+                $"Consumer '{consumerName}' has {pendingMessageCount} unacknowledged message(s) and {deadLetterCount} dead letter(s). Use force=true to delete anyway."
             );
         }
 
         if (existingManifest != null)
         {
-            foreach (
-                var altinnApp in existingManifest.AppRegistrations.Where(s =>
-                    s.MessageSource == MessageSource.Altinn
-                )
-            )
-            {
-                if (
-                    await subscriptionsRepository.IsAppRegisteredByOtherConsumer(
-                        MessageSource.Altinn,
-                        altinnApp.AppId,
-                        consumerName,
-                        cancellationToken
-                    )
-                )
-                {
-                    logger.LogInformation(
-                        "Keeping Altinn subscription for {AppId}, since other consumers are still registered for it.",
-                        altinnApp.AppId
-                    );
-                    continue;
-                }
-                await UnsubscribeAltinnApp(altinnApp.AppId);
-            }
+            await UnsubscribeAltinnAppsNotUsedByOthers(existingManifest, cancellationToken);
             await subscriptionsRepository.DeleteSubscription(existingManifest);
         }
 
         await consumerGroupService.DeleteGroup(consumerName, cancellationToken);
 
         logger.LogInformation(
-            "Deleted consumer {ConsumerName} (force: {Force}, pending messages: {PendingMessageCount})",
+            "Deleted consumer {ConsumerName} (force: {Force}, pending messages: {PendingMessageCount}, dead letters: {DeadLetterCount})",
             consumerName,
             force,
-            groupInfo?.PendingMessageCount ?? 0
+            pendingMessageCount,
+            deadLetterCount
         );
     }
 
@@ -134,6 +120,10 @@ internal class SubscriptionService(
         {
             throw new ArgumentException("The new consumer name must differ from the current one.");
         }
+        await using var subscriptionsLock = await distributedLock.Acquire(
+            DistributedLockNames.Subscriptions,
+            cancellationToken: cancellationToken
+        );
 
         var existingManifest = await subscriptionsRepository.GetPersistedSubscription(consumerName)
             ?? throw new ConsumerNotFoundException(consumerName);
@@ -141,6 +131,7 @@ internal class SubscriptionService(
         if (
             await subscriptionsRepository.GetPersistedSubscription(newConsumerName) != null
             || await consumerGroupService.GetGroupInfo(newConsumerName, cancellationToken) != null
+            || await consumerGroupService.CountDeadLetters(newConsumerName, cancellationToken) > 0
         )
         {
             throw new ConsumerConflictException(
@@ -149,8 +140,15 @@ internal class SubscriptionService(
         }
 
         await consumerGroupService.CopyGroup(consumerName, newConsumerName, cancellationToken);
+        var deadLetterQueueRenamed = false;
         try
         {
+            await consumerGroupService.RenameDeadLetterQueue(
+                consumerName,
+                newConsumerName,
+                cancellationToken
+            );
+            deadLetterQueueRenamed = true;
             await subscriptionsRepository.RenameSubscription(
                 consumerName,
                 newConsumerName,
@@ -159,6 +157,15 @@ internal class SubscriptionService(
         }
         catch
         {
+            // Rename the dead-letter queue back first; deleting the copied group also deletes its dead-letter queue.
+            if (deadLetterQueueRenamed)
+            {
+                await consumerGroupService.RenameDeadLetterQueue(
+                    newConsumerName,
+                    consumerName,
+                    CancellationToken.None
+                );
+            }
             await consumerGroupService.DeleteGroup(newConsumerName, CancellationToken.None);
             throw;
         }
@@ -191,6 +198,9 @@ internal class SubscriptionService(
 
     public async Task<bool> RetriggerAltinnValidation(int altinnSubscriptionId)
     {
+        await using var subscriptionsLock = await distributedLock.Acquire(
+            DistributedLockNames.Subscriptions
+        );
         var existing = await altinnService.GetAltinnRegistrationById(altinnSubscriptionId);
         if (existing == null)
             return false;
@@ -223,6 +233,36 @@ internal class SubscriptionService(
         return domainConfiguration.Value.AllowOnlyRegisteredApps
             && (await subscriptionsRepository.GetActiveAppRegistration(messageSource, appId))
                 == null;
+    }
+
+    private async Task UnsubscribeAltinnAppsNotUsedByOthers(
+        ConsumerManifest manifest,
+        CancellationToken cancellationToken = default
+    )
+    {
+        foreach (
+            var altinnApp in manifest.AppRegistrations.Where(s =>
+                s.MessageSource == MessageSource.Altinn
+            )
+        )
+        {
+            if (
+                await subscriptionsRepository.IsAppRegisteredByOtherConsumer(
+                    MessageSource.Altinn,
+                    altinnApp.AppId,
+                    manifest.ConsumerName,
+                    cancellationToken
+                )
+            )
+            {
+                logger.LogInformation(
+                    "Keeping Altinn subscription for {AppId}, since other consumers are still registered for it.",
+                    altinnApp.AppId
+                );
+                continue;
+            }
+            await UnsubscribeAltinnApp(altinnApp.AppId);
+        }
     }
 
     private async Task UnsubscribeAltinnApp(string altinnAppId)

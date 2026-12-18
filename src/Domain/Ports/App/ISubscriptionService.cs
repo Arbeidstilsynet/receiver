@@ -13,7 +13,7 @@ public interface ISubscriptionService
     /// subscriptions are only removed for apps that no other consumer is registered for.
     /// </summary>
     /// <param name="consumerName">The consumer to delete.</param>
-    /// <param name="force">Delete even if the consumer has unacknowledged messages.</param>
+    /// <param name="force">Delete even if the consumer has unacknowledged messages or dead letters.</param>
     /// <param name="cancellationToken"></param>
     public Task DeleteSubscription(
         string consumerName,
@@ -22,7 +22,7 @@ public interface ISubscriptionService
     );
 
     /// <summary>
-    /// Renames a consumer, moving its read position and unacknowledged messages to the new name.
+    /// Renames a consumer, moving its read position, unacknowledged messages and dead-letter queue to the new name.
     /// </summary>
     public Task<ConsumerManifest> RenameSubscription(
         string consumerName,

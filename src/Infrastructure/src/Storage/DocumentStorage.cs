@@ -98,4 +98,17 @@ internal class DocumentStorage(
             throw;
         }
     }
+
+    public async Task Delete(string internalDocumentReference, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await client.DeleteObjectAsync(
+                _config.BucketName,
+                internalDocumentReference,
+                cancellationToken: cancellationToken
+            );
+        }
+        catch (GoogleApiException e) when (e.HttpStatusCode == HttpStatusCode.NotFound) { }
+    }
 }

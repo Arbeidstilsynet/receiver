@@ -12,7 +12,6 @@ using MapsterMapper;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using StackExchange.Redis;
 
 // ReSharper disable once CheckNamespace
 namespace Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
@@ -73,6 +72,17 @@ public record ValkeyConfiguration
     public string? StreamName { get; set; }
 
     public string? MessageKey { get; set; }
+
+    /// <summary>
+    /// OTLP endpoint for Valkey GLIDE's native command tracing. Tracing is disabled when not set.
+    /// Supports <c>grpc://</c>, <c>http(s)://</c> and <c>file://</c> endpoints.
+    /// </summary>
+    public string? TracesEndpoint { get; init; }
+
+    /// <summary>
+    /// Percentage (0-100) of Valkey commands to trace when <see cref="TracesEndpoint"/> is set. GLIDE defaults to 1.
+    /// </summary>
+    public uint? TracesSamplePercentage { get; init; }
 }
 
 public record VirusScanConfiguration
@@ -103,21 +113,24 @@ public static class DependencyInjection
         services.AddScoped<IAltinnRecoveryService, AltinnRecoveryService>();
         services.AddScoped<ISubscriptionsRepository, SubscriptionsRepository>();
         services.AddScoped<IDatabaseMigrationService, DatabaseMigrationService>();
-        services.AddScoped<IPostMeldingPersistedAction, AltinnCompletionAction>();
+        services.AddScoped<IDistributedLock, PostgresAdvisoryLock>();
+        // Notify before completing the Altinn instance: a melding whose notification failed stays non-completed,
+        // so the recovery job processes it again.
         services.AddScoped<IPostMeldingPersistedAction, NotificationTriggerAction>();
+        services.AddScoped<IPostMeldingPersistedAction, AltinnCompletionAction>();
         services.AddSingleton(Options.Create(infrastructureConfiguration));
         if (
             !string.IsNullOrEmpty(infrastructureConfiguration.ValkeyConfiguration?.ConnectionString)
         )
         {
-            services.AddSingleton<IConnectionMultiplexer>(
-                ConnectionMultiplexer.Connect(
-                    infrastructureConfiguration.ValkeyConfiguration.ConnectionString,
-                    options => options.AbortOnConnectFail = false
-                )
-            );
+            ValkeyTracing.Initialize(infrastructureConfiguration.ValkeyConfiguration);
+            var valkeyConnectionString = infrastructureConfiguration
+                .ValkeyConfiguration
+                .ConnectionString;
+            services.AddSingleton(_ => new ValkeyConnection(valkeyConnectionString));
             services.AddScoped<IMeldingNotificationService, MeldingNotificationService>();
             services.AddSingleton<IConsumerGroupService, ValkeyConsumerGroupService>();
+            services.AddHealthChecks().AddCheck<ValkeyHealthCheck>("ValkeyCheck");
         }
         else
         {
@@ -155,8 +168,7 @@ public static class DependencyInjection
     {
         return healthCheckBuilder
             .AddDbContextCheck<ReceiverDbContext>("DbContextCheck")
-            .AddCheck<CloudStorageHealthCheck>("CloudStorageCheck")
-            .AddCheck<ValkeyHealthCheck>("ValkeyCheck");
+            .AddCheck<CloudStorageHealthCheck>("CloudStorageCheck");
     }
 
     internal static IServiceCollection AddMapper(this IServiceCollection services)

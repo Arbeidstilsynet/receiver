@@ -17,4 +17,9 @@ public interface IDocumentStorage
         Stream outputStream,
         CancellationToken cancellationToken
     );
+
+    /// <summary>
+    /// Deletes a stored document. Does nothing if it does not exist.
+    /// </summary>
+    public Task Delete(string internalDocumentReference, CancellationToken cancellationToken);
 }

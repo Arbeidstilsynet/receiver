@@ -5,18 +5,17 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using Shouldly;
-using StackExchange.Redis;
 
 namespace Arbeidstilsynet.Receiver.Test;
 
-public class RedisExtensionsTests : IDisposable
+public class ValkeyExtensionsTests : IDisposable
 {
     private readonly IMeldingerClient _client = Substitute.For<IMeldingerClient>();
     private readonly IMeldingerConsumer _consumer = Substitute.For<IMeldingerConsumer>();
     private readonly IMeldingerConsumer _scopedConsumer = Substitute.For<IMeldingerConsumer>();
     private readonly ServiceProvider _services;
 
-    public RedisExtensionsTests()
+    public ValkeyExtensionsTests()
     {
         _services = new ServiceCollection()
             .AddMetrics()
@@ -31,7 +30,7 @@ public class RedisExtensionsTests : IDisposable
     [InlineData(2, false)]
     [InlineData(1, true)]
     [InlineData(2, true)]
-    public async Task ConsumeNotifications_WithCurrentMelding_PassesRefetchedMeldingToConsumer(
+    public async Task ConsumeMeldinger_WithCurrentMelding_PassesRefetchedMeldingToConsumer(
         int maxConcurrency,
         bool fromRedrive
     )
@@ -47,14 +46,15 @@ public class RedisExtensionsTests : IDisposable
         };
         _client.GetMelding(snapshot.Id).Returns(current);
         _consumer.MaxConcurrency.Returns(maxConcurrency);
-        RedisValue messageId = "1-0";
+        string messageId = "1-0";
 
-        var (successful, unsuccessful) = await _consumer.ConsumeNotifications(
+        var (successful, unsuccessful) = await _consumer.ConsumeMeldinger(
             _services.GetRequiredService<IServiceScopeFactory>(),
             new() { [messageId] = snapshot },
             _services.GetRequiredService<ApiMeters>(),
             NullLogger.Instance,
-            fromRedrive
+            fromRedrive,
+            cancellationToken: TestContext.Current.CancellationToken
         );
 
         successful.ShouldBe([messageId]);
@@ -73,7 +73,7 @@ public class RedisExtensionsTests : IDisposable
     [InlineData("fetch", false)]
     [InlineData("missing", true)]
     [InlineData("fetch", true)]
-    public async Task ConsumeNotifications_WhenRefetchFails_DoesNotConsumeOrAcknowledge(
+    public async Task ConsumeMeldinger_WhenRefetchFails_DoesNotConsumeOrAcknowledge(
         string failure,
         bool fromRedrive
     )
@@ -88,21 +88,22 @@ public class RedisExtensionsTests : IDisposable
                     )
                     : Task.FromResult<Melding?>(null)
             );
-        RedisValue messageId = "1-0";
+        string messageId = "1-0";
 
-        var (successful, unsuccessful) = await _consumer.ConsumeNotifications(
+        var (successful, unsuccessful) = await _consumer.ConsumeMeldinger(
             _services.GetRequiredService<IServiceScopeFactory>(),
             new() { [messageId] = snapshot },
             _services.GetRequiredService<ApiMeters>(),
             NullLogger.Instance,
-            fromRedrive
+            fromRedrive,
+            cancellationToken: TestContext.Current.CancellationToken
         );
 
         successful.ShouldBeEmpty();
         var error = unsuccessful.ShouldHaveSingleItem();
         error.MeldingId.ShouldBe(snapshot.Id);
-        error.ValkeyMessageId.ShouldBe((string)messageId!);
-        error.ExceptionMessage.ShouldBe(
+        error.MessageId.ShouldBe(messageId);
+        error.Error.ShouldBe(
             failure == "missing"
                 ? $"Melding {snapshot.Id} no longer exists in receiver."
                 : "Receiver unavailable."
@@ -116,7 +117,7 @@ public class RedisExtensionsTests : IDisposable
     [InlineData(2, false)]
     [InlineData(1, true)]
     [InlineData(2, true)]
-    public async Task ConsumeNotifications_WhenConsumerThrows_PreservesNotificationTraceId(
+    public async Task ConsumeMeldinger_WhenConsumerThrows_PreservesOriginalTraceId(
         int maxConcurrency,
         bool fromRedrive
     )
@@ -133,42 +134,44 @@ public class RedisExtensionsTests : IDisposable
         effectiveConsumer
             .ConsumeMelding(Arg.Any<Melding>())
             .Returns(Task.FromException(new InvalidOperationException("Consumer failed.")));
-        RedisValue messageId = "1-0";
+        string messageId = "1-0";
 
-        var (successful, unsuccessful) = await _consumer.ConsumeNotifications(
+        var (successful, unsuccessful) = await _consumer.ConsumeMeldinger(
             _services.GetRequiredService<IServiceScopeFactory>(),
             new() { [messageId] = snapshot },
             _services.GetRequiredService<ApiMeters>(),
             NullLogger.Instance,
-            fromRedrive
+            fromRedrive,
+            cancellationToken: TestContext.Current.CancellationToken
         );
 
         successful.ShouldBeEmpty();
         var error = unsuccessful.ShouldHaveSingleItem();
         error.OriginalTraceId.ShouldBe(originalTraceId);
         error.MeldingId.ShouldBe(snapshot.Id);
-        error.ValkeyMessageId.ShouldBe((string)messageId!);
-        error.ExceptionMessage.ShouldBe("Consumer failed.");
+        error.MessageId.ShouldBe(messageId);
+        error.Error.ShouldBe("Consumer failed.");
         await effectiveConsumer
             .Received(1)
             .ConsumeMelding(Arg.Is<Melding>(m => ReferenceEquals(m, current)));
     }
 
     [Fact]
-    public async Task ConsumeNotifications_WhenOneRefetchFails_StillConsumesOtherNotifications()
+    public async Task ConsumeMeldinger_WhenOneRefetchFails_StillConsumesOtherMeldinger()
     {
         var missing = CreateMelding();
         var existing = CreateMelding();
         _client.GetMelding(missing.Id).Returns((Melding?)null);
         _client.GetMelding(existing.Id).Returns(existing);
-        RedisValue missingId = "1-0";
-        RedisValue existingId = "2-0";
+        string missingId = "1-0";
+        string existingId = "2-0";
 
-        var (successful, unsuccessful) = await _consumer.ConsumeNotifications(
+        var (successful, unsuccessful) = await _consumer.ConsumeMeldinger(
             _services.GetRequiredService<IServiceScopeFactory>(),
             new() { [missingId] = missing, [existingId] = existing },
             _services.GetRequiredService<ApiMeters>(),
-            NullLogger.Instance
+            NullLogger.Instance,
+            cancellationToken: TestContext.Current.CancellationToken
         );
 
         successful.ShouldBe([existingId]);

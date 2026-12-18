@@ -4,36 +4,43 @@ using Arbeidstilsynet.Receiver.Ports.Model;
 namespace Arbeidstilsynet.Receiver.Ports;
 
 /// <summary>
-/// Provides methods for redriving (reprocessing) pending messages in the MeldingerReceiver system.
-/// This interface can be dependency injected to trigger redrive operations for the consuming group.
+/// Inspects, redrives (reprocesses) and deletes the consumer's dead letters: meldinger that failed
+/// <see cref="IMeldingerConsumer.MaxDeliveryAttempts"/> times and were moved to its dead-letter queue.
+/// Dead letters are identified by their dead-letter ID (the keys returned by <see cref="GetDeadLetters"/>),
+/// not by melding ID.
 /// </summary>
 public interface IMeldingerRedriver
 {
     /// <summary>
-    /// Attempts to redrive (reprocess) all pending messages for the specified application and consumer group.
-    /// This can be used to retry message delivery or processing for messages that have not been acknowledged.
+    /// Gets all dead letters of the consumer.
+    /// </summary>
+    /// <returns>A dictionary which maps dead-letter IDs to their melding.</returns>
+    Task<Dictionary<string, Melding>> GetDeadLetters();
+
+    /// <summary>
+    /// Redrives all dead letters of the consumer.
+    /// Successfully consumed dead letters are deleted; failed ones stay in the dead-letter queue. If the redrive lock
+    /// is lost meanwhile (e.g. because Valkey was unavailable), the redrive stops and the remaining dead letters,
+    /// including consumed ones, stay in the dead-letter queue and are reported as failures.
     /// </summary>
     /// <returns>A redrive result which summarizes the operation.</returns>
-    Task<RedriveResult> RedrivePendingMessages();
+    /// <exception cref="Arbeidstilsynet.Receiver.Model.RedriveInProgressException">Another redrive of the consumer is running.</exception>
+    Task<RedriveResult> RedriveDeadLetters();
 
     /// <summary>
-    /// Attempts to redrive only the specified pending Valkey stream messages.
-    /// Unknown or no-longer-pending IDs are ignored. An empty collection redrives nothing.
+    /// Redrives only the specified dead letters.
+    /// Unknown or already deleted IDs are ignored. An empty collection redrives nothing.
     /// </summary>
-    /// <param name="messageIds">Stream message IDs returned by <see cref="GetPendingMessages"/>, not melding IDs.</param>
-    /// <returns>A redrive result which summarizes the selected pending messages.</returns>
-    Task<RedriveResult> RedrivePendingMessages(IReadOnlyCollection<MessageId> messageIds);
+    /// <param name="deadLetterIds">Dead-letter IDs returned by <see cref="GetDeadLetters"/>.</param>
+    /// <returns>A redrive result which summarizes the selected dead letters.</returns>
+    /// <exception cref="Arbeidstilsynet.Receiver.Model.RedriveInProgressException">Another redrive of the consumer is running.</exception>
+    Task<RedriveResult> RedriveDeadLetters(IReadOnlyCollection<string> deadLetterIds);
 
     /// <summary>
-    /// Gets all pending messages for the specified application and consumer group.
+    /// Deletes the specified dead letters without consuming them.
+    /// Unknown or already deleted IDs are ignored. An empty collection deletes nothing.
     /// </summary>
-    /// <returns>A dictionary which maps pending messages (ids) to a received melding.</returns>
-    Task<Dictionary<string, Melding>> GetPendingMessages();
-
-    /// <summary>
-    /// Acknowledges all provided messages.
-    /// </summary>
-    /// <param name="messageIds">List of message Ids to acknowledge</param>
-    /// <returns>Count of successfully acknowledged messages.</returns>
-    Task<long> AcknowledgePendingMessages(List<MessageId> messageIds);
+    /// <param name="deadLetterIds">Dead-letter IDs returned by <see cref="GetDeadLetters"/>.</param>
+    /// <returns>The number of deleted dead letters.</returns>
+    Task<long> DeleteDeadLetters(IReadOnlyCollection<string> deadLetterIds);
 }

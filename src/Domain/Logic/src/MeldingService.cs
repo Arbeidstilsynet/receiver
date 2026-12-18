@@ -83,13 +83,73 @@ internal class MeldingService : IMeldingService
             AttachmentData = attachmentUploads.Select(a => a.PersistedDocument).ToList(),
             Tags = request.Metadata,
         };
-        var melding = await _meldingRepository.CreateMelding(
-            createMeldingRequest,
-            cancellationToken
-        );
+        Melding melding;
+        try
+        {
+            melding = await _meldingRepository.CreateMelding(
+                createMeldingRequest,
+                cancellationToken
+            );
+        }
+        catch (MeldingAlreadyExistsException e)
+        {
+            // Another request (e.g. the recovery job on another replica) persisted the same melding meanwhile.
+            var concurrentMelding = await _meldingRepository.GetMelding(
+                meldingId,
+                cancellationToken
+            )
+                ?? throw new InvalidOperationException(
+                    $"Melding {meldingId} was reported as existing but could not be loaded.",
+                    e
+                );
+            _logger.LogMeldingPersistedConcurrently(meldingId);
+            await DeleteUploadsNotPartOf(
+                concurrentMelding,
+                [mainDocumentUpload, structuredDocumentUpload, .. attachmentUploads],
+                cancellationToken
+            );
+            // Like for an already persisted melding, the post actions run again (at-least-once), so the melding is
+            // notified even if the other request fails before running them.
+            melding = concurrentMelding;
+        }
 
         await RunPostActions(melding, cancellationToken);
         return melding;
+    }
+
+    private async Task DeleteUploadsNotPartOf(
+        Melding melding,
+        IEnumerable<UploadResponse?> uploads,
+        CancellationToken cancellationToken
+    )
+    {
+        HashSet<Guid> persistedDocumentIds =
+        [
+            .. melding.AttachmentIds,
+            .. new[] { melding.MainContentId, melding.StructuredDataId }.OfType<Guid>(),
+        ];
+        foreach (var upload in uploads.OfType<UploadResponse>())
+        {
+            // Uploads with the same document ID were written to the same object as the persisted document.
+            if (persistedDocumentIds.Contains(upload.PersistedDocument.DocumentId))
+            {
+                continue;
+            }
+            try
+            {
+                await _documentStorage.Delete(
+                    upload.PersistedDocument.InternalDocumentReference,
+                    cancellationToken
+                );
+            }
+            catch (Exception e)
+            {
+                _logger.LogOrphanedDocumentNotDeleted(
+                    upload.PersistedDocument.InternalDocumentReference,
+                    e
+                );
+            }
+        }
     }
 
     public async Task<Melding?> GetMelding(
@@ -155,6 +215,8 @@ internal class MeldingService : IMeldingService
     private async Task RunPostActions(Melding melding, CancellationToken cancellationToken)
     {
         using var activity = Tracer.Source.StartActivity("Executing Post Actions");
+        // Later actions depend on earlier ones (e.g. Altinn completion on the notification), so a failure skips the
+        // rest. The melding is then processed again by a retry or the recovery job.
         foreach (var action in _postMeldingActions)
         {
             try
@@ -164,6 +226,7 @@ internal class MeldingService : IMeldingService
             catch (Exception exception)
             {
                 _logger.LogPostActionError(action.Name, melding, exception);
+                return;
             }
         }
     }

@@ -29,4 +29,31 @@ internal class DummyConsumerGroupService : IConsumerGroupService
     {
         return Task.CompletedTask;
     }
+
+    public Task<long> CountDeadLetters(
+        string consumerName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.FromResult(0L);
+    }
+
+    public Task RenameDeadLetterQueue(
+        string sourceConsumerName,
+        string targetConsumerName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.CompletedTask;
+    }
+
+    public Task<StreamTrimResult> TrimAcknowledged(
+        DateTimeOffset olderThan,
+        CancellationToken cancellationToken = default
+    )
+    {
+        return Task.FromResult(
+            new StreamTrimResult { DeletedCount = 0, BlockingConsumerGroups = [] }
+        );
+    }
 }
