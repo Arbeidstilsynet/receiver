@@ -357,7 +357,9 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         var pending = await ValkeyCommandTracing.Trace("XPENDING", _streamName, () =>
             db.StreamPendingAsync(_streamName, group.Name)
         );
-        return StreamId.Parse(pending.LowestPendingMessageId.ToString());
+        return pending.PendingMessageCount == 0
+            ? StreamId.Parse(group.LastDeliveredId ?? StreamId.Zero.ToString()).Next()
+            : StreamId.Parse(pending.LowestPendingMessageId.ToString());
     }
 
     /// <summary>
