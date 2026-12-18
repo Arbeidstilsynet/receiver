@@ -95,6 +95,41 @@ public class ValkeyConsumerTests : TestBed<MeldingerReceiverFixture>
     }
 
     [Fact]
+    public async Task ReadNew_WhileStreamRetentionHoldsGroupCreationLock_CreatesGroupOnlyAfterRelease()
+    {
+        //arrange
+        var consumerManifest = CreateManifest();
+        var groupName = ValkeyConsumer.GetGroupName(consumerManifest);
+        await AddMelding(CreateMelding(consumerManifest));
+        await _testDatabase.StringSetAsync(IConstants.Stream.GroupCreationLockKey, "retention");
+        try
+        {
+            //act
+            var reading = _valkeyConsumer.ReadNewAsync(consumerManifest, 10);
+            await Task.Delay(TimeSpan.FromMilliseconds(500), TestContext.Current.CancellationToken);
+            //assert
+            reading.IsCompleted.ShouldBeFalse();
+            (await GroupExists(groupName)).ShouldBeFalse();
+
+            await _testDatabase.KeyDeleteAsync(IConstants.Stream.GroupCreationLockKey);
+            await reading.WaitAsync(
+                TimeSpan.FromSeconds(10),
+                TestContext.Current.CancellationToken
+            );
+            (await GroupExists(groupName)).ShouldBeTrue();
+        }
+        finally
+        {
+            await _testDatabase.KeyDeleteAsync(IConstants.Stream.GroupCreationLockKey);
+        }
+    }
+
+    private async Task<bool> GroupExists(string groupName) =>
+        (await _testDatabase.StreamGroupInfoAsync(IConstants.Stream.StreamName)).Any(g =>
+            g.Name == groupName
+        );
+
+    [Fact]
     public async Task ReadNew_WhenStreamContainsInvalidMessage_AcknowledgesItWithoutMovingToDeadLetterQueue()
     {
         //arrange

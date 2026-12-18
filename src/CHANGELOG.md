@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - feat: stream retention. A nightly Quartz job (03:00 Europe/Oslo) deletes melding notifications from the `meldinger-receiver` stream that are older than `Domain__StreamRetention` (default 90 days) and acknowledged by every consumer group. Unacknowledged and undelivered entries are never deleted; consumer groups that keep old entries are logged and counted in `meldinger_stream_retention_blocked_count`. Dead-letter queues are not trimmed. The job is safe with multiple replicas (clustered, no concurrent execution, recovery, `receiver:subscriptions` lock). Set `Domain__StreamRetention` to `00:00:00` to disable it.
+- fix(nuget): consumers create their consumer group only while stream retention does not hold `{meldinger-receiver}:group-creation-lock`, and otherwise wait, so retention can't trim entries of a group created while it runs.
 
 ### Changed
 

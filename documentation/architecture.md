@@ -89,6 +89,12 @@ and everything after them, on the stream. Such a group is logged as a warning an
 longer blocks retention. `meldinger_stream_retention_deleted_count` counts the deleted entries.
 Dead-letter queues are not trimmed: dead letters stay until they are redriven or deleted.
 
+Consumer replicas create their group at the start of the stream on first read, without the
+`receiver:subscriptions` lock. To keep such a group from losing entries, retention holds the Valkey key
+`{meldinger-receiver}:group-creation-lock` while it reads the groups and trims, and runs `XTRIM` in a transaction
+that only executes while it still owns that key. Consumers create their group in a transaction that only executes
+while the key does not exist, and otherwise wait for retention to finish.
+
 ## Running multiple replicas
 
 Both the receiver and consuming apps can run with several replicas.

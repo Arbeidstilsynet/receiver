@@ -286,6 +286,23 @@ public class ValkeyConsumerGroupServiceTests : IClassFixture<ValkeyFixture>
     }
 
     [Fact]
+    public async Task TrimAcknowledged_ReleasesGroupCreationLock()
+    {
+        // Arrange
+        var ids = await AddEntries(1000, 2000);
+        await ReadAndAcknowledge("a", 2, ids);
+
+        // Act
+        await _sut.TrimAcknowledged(
+            DateTimeOffset.FromUnixTimeMilliseconds(1500),
+            TestContext.Current.CancellationToken
+        );
+
+        // Assert: consumer replicas only create groups while the lock doesn't exist
+        (await _db.KeyExistsAsync($"{{{_streamName}}}:group-creation-lock")).ShouldBeFalse();
+    }
+
+    [Fact]
     public async Task TrimAcknowledged_WhenGroupHasReadEverything_DeletesAllOldEntries()
     {
         // Arrange: no new entries since the cut-off; the group's next entry doesn't exist yet

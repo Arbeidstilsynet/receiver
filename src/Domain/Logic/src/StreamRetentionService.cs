@@ -32,7 +32,8 @@ internal class StreamRetentionService(
         try
         {
             // Consumer group changes (register, rename, delete) and other retention runs must not interleave with
-            // reading the group state and trimming.
+            // retention. Consumer replicas create their groups without this lock; TrimAcknowledged holds a Valkey lock
+            // that blocks their group creation while it reads the group state and trims.
             subscriptionsLock = await distributedLock.Acquire(
                 DistributedLockNames.Subscriptions,
                 LockTimeout,

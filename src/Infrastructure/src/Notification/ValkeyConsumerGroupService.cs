@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure.Dto;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
@@ -15,6 +16,8 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
     internal const string StreamConsumerName = "consumer_1";
 
     private const int PageSize = 1000;
+
+    internal static readonly TimeSpan GroupCreationLockExpiry = TimeSpan.FromMinutes(1);
 
     private readonly ValkeyConnection _valkeyConnection;
     private readonly ILogger<ValkeyConsumerGroupService> _logger;
@@ -317,26 +320,76 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             return new StreamTrimResult { DeletedCount = 0, BlockingConsumerGroups = [] };
         }
 
-        var ageCutoff = StreamId.FirstAt(olderThan);
-        var blockingGroups = new List<(string Name, StreamId FirstNeeded)>();
-        foreach (var group in await GetGroups(db))
+        // Consumer replicas create their groups at the start of the stream without the subscriptions lock. They
+        // only do so while this lock doesn't exist, so no group can appear between reading the groups and trimming.
+        var lockToken = await AcquireGroupCreationLock(db, cancellationToken);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var firstNeeded = await FirstEntryNeededBy(db, group);
-            // A group only holds back the trim if it still needs an entry older than the age cut-off.
-            if (await HasEntriesBetween(db, firstNeeded, ageCutoff))
+            var ageCutoff = StreamId.FirstAt(olderThan);
+            var blockingGroups = new List<(string Name, StreamId FirstNeeded)>();
+            foreach (var group in await GetGroups(db))
             {
-                blockingGroups.Add((group.Name, firstNeeded));
+                cancellationToken.ThrowIfCancellationRequested();
+                var firstNeeded = await FirstEntryNeededBy(db, group);
+                // A group only holds back the trim if it still needs an entry older than the age cut-off.
+                if (await HasEntriesBetween(db, firstNeeded, ageCutoff))
+                {
+                    blockingGroups.Add((group.Name, firstNeeded));
+                }
             }
-        }
 
-        var cutoff = blockingGroups.Select(g => g.FirstNeeded).Append(ageCutoff).Min();
-        var deleted = await TrimBefore(db, cutoff);
-        return new StreamTrimResult
+            var cutoff = blockingGroups.Select(g => g.FirstNeeded).Append(ageCutoff).Min();
+            var deleted = await TrimBefore(db, cutoff, lockToken);
+            return new StreamTrimResult
+            {
+                DeletedCount = deleted,
+                BlockingConsumerGroups = blockingGroups.Select(g => g.Name).ToList(),
+            };
+        }
+        finally
         {
-            DeletedCount = deleted,
-            BlockingConsumerGroups = blockingGroups.Select(g => g.Name).ToList(),
-        };
+            await ReleaseGroupCreationLock(db, lockToken);
+        }
+    }
+
+    private async Task<string> AcquireGroupCreationLock(
+        IDatabase db,
+        CancellationToken cancellationToken
+    )
+    {
+        var token = Guid.NewGuid().ToString("N");
+        var waited = Stopwatch.StartNew();
+        while (
+            !await ValkeyCommandTracing.Trace("SET", GroupCreationLockKey, () =>
+                db.StringSetAsync(
+                    GroupCreationLockKey,
+                    token,
+                    GroupCreationLockExpiry,
+                    When.NotExists
+                )
+            )
+        )
+        {
+            if (waited.Elapsed >= GroupCreationLockExpiry)
+            {
+                throw new TimeoutException(
+                    $"The lock {GroupCreationLockKey} was not acquired within {GroupCreationLockExpiry}."
+                );
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+        }
+        return token;
+    }
+
+    private async Task ReleaseGroupCreationLock(IDatabase db, string token)
+    {
+        // Only delete the lock if it is still ours; it may have expired and been taken by another run.
+        var transaction = db.CreateTransaction();
+        transaction.AddCondition(Condition.StringEqual(GroupCreationLockKey, token));
+        _ = transaction.KeyDeleteAsync(GroupCreationLockKey);
+        await ValkeyCommandTracing.Trace("MULTI", GroupCreationLockKey, () =>
+            transaction.ExecuteAsync()
+        );
     }
 
     private async Task<StreamGroupInfo[]> GetGroups(IDatabase db) =>
@@ -377,11 +430,28 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
         return entries.Length > 0;
     }
 
-    private async Task<long> TrimBefore(IDatabase db, StreamId minId)
+    private async Task<long> TrimBefore(IDatabase db, StreamId minId, string lockToken)
     {
-        var deleted = await ValkeyCommandTracing.Trace("XTRIM", _streamName, () =>
-            db.StreamTrimByMinIdAsync(_streamName, minId.ToString(), useApproximateMaxLength: false)
+        // Trim only while the lock is still ours: once it expired, consumer groups may have been created since the
+        // cut-off was computed.
+        var transaction = db.CreateTransaction();
+        transaction.AddCondition(Condition.StringEqual(GroupCreationLockKey, lockToken));
+        var trim = transaction.StreamTrimByMinIdAsync(
+            _streamName,
+            minId.ToString(),
+            useApproximateMaxLength: false
         );
+        if (
+            !await ValkeyCommandTracing.Trace("MULTI", _streamName, () =>
+                transaction.ExecuteAsync()
+            )
+        )
+        {
+            throw new TimeoutException(
+                $"The lock {GroupCreationLockKey} expired before stream {_streamName} was trimmed; nothing was trimmed."
+            );
+        }
+        var deleted = await trim;
         _logger.LogInformation(
             "Trimmed {DeletedCount} entries before {MinId} from stream {StreamName}",
             deleted,
@@ -401,6 +471,9 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
 
     private string RedriveLockKey(string consumerName) =>
         $"{{{_streamName}}}:redrive-lock:{consumerName}";
+
+    // Must match IConstants.Stream.GroupCreationLockKey in the Arbeidstilsynet.Receiver NuGet package.
+    private string GroupCreationLockKey => $"{{{_streamName}}}:group-creation-lock";
 
     private async Task<HashSet<string>> GetPendingIds(IDatabase db, string consumerName)
     {
