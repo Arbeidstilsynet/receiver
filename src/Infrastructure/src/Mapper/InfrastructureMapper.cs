@@ -16,7 +16,7 @@ internal class InfrastructureMapper : IRegister
             .NameMatchingStrategy(NameMatchingStrategy.Flexible)
             .Map(target => target.InternalId, src => src.Id)
             .Map(target => target.AltinnAppId, src => src.AppIdentifier)
-            .Map(target => target.SubscriptionId, src => src.SubscriptionId);
+            .Map(target => target.Registration, src => AltinnRegistration.From(src.SubscriptionId));
 
         config
             .NewConfig<SubscriptionEntity, ConsumerManifest>()
