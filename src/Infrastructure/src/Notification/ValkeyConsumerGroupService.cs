@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure;
 using Arbeidstilsynet.MeldingerReceiver.Domain.Ports.Infrastructure.Dto;
 using Arbeidstilsynet.MeldingerReceiver.Infrastructure.DependencyInjection;
@@ -15,6 +16,8 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
     internal const string StreamConsumerName = "consumer_1";
 
     private const int PageSize = 1000;
+
+    internal static readonly TimeSpan GroupCreationLockExpiry = TimeSpan.FromMinutes(1);
 
     private readonly ValkeyConnection _valkeyConnection;
     private readonly ILogger<ValkeyConsumerGroupService> _logger;
@@ -142,17 +145,17 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
 
         // Start right before the oldest pending entry, deliver everything up to the source's
         // last delivered id to the target group, and acknowledge what the source already acknowledged.
-        var oldestPending = pendingIds.Min(ParseId);
+        var oldestPending = pendingIds.Select(StreamId.Parse).Min();
         await ValkeyCommandTracing.Trace("XGROUP CREATE", _streamName, () =>
             db.StreamCreateConsumerGroupAsync(
                 _streamName,
                 targetConsumerName,
-                FormatId(PreviousId(oldestPending))
+                oldestPending.Previous().ToString()
             )
         );
         onCreated();
 
-        var toDeliver = await CountEntries(db, FormatId(oldestPending), lastDeliveredId);
+        var toDeliver = await CountEntries(db, oldestPending.ToString(), lastDeliveredId);
         while (toDeliver > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -306,6 +309,158 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
     private static Task<bool> KeyExists(IDatabase db, string key) =>
         ValkeyCommandTracing.Trace("EXISTS", key, () => db.KeyExistsAsync(key));
 
+    public async Task<StreamTrimResult> TrimAcknowledged(
+        DateTimeOffset olderThan,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var db = await GetDatabase(cancellationToken);
+        if (!await KeyExists(db, _streamName))
+        {
+            return new StreamTrimResult { DeletedCount = 0, BlockingConsumerGroups = [] };
+        }
+
+        // Consumer replicas create their groups at the start of the stream without the subscriptions lock. They
+        // only do so while this lock doesn't exist, so no group can appear between reading the groups and trimming.
+        var lockToken = await AcquireGroupCreationLock(db, cancellationToken);
+        try
+        {
+            var ageCutoff = StreamId.FirstAt(olderThan);
+            var blockingGroups = new List<(string Name, StreamId FirstNeeded)>();
+            foreach (var group in await GetGroups(db))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var firstNeeded = await FirstEntryNeededBy(db, group);
+                // A group only holds back the trim if it still needs an entry older than the age cut-off.
+                if (await HasEntriesBetween(db, firstNeeded, ageCutoff))
+                {
+                    blockingGroups.Add((group.Name, firstNeeded));
+                }
+            }
+
+            var cutoff = blockingGroups.Select(g => g.FirstNeeded).Append(ageCutoff).Min();
+            var deleted = await TrimBefore(db, cutoff, lockToken);
+            return new StreamTrimResult
+            {
+                DeletedCount = deleted,
+                BlockingConsumerGroups = blockingGroups.Select(g => g.Name).ToList(),
+            };
+        }
+        finally
+        {
+            await ReleaseGroupCreationLock(db, lockToken);
+        }
+    }
+
+    private async Task<string> AcquireGroupCreationLock(
+        IDatabase db,
+        CancellationToken cancellationToken
+    )
+    {
+        var token = Guid.NewGuid().ToString("N");
+        var waited = Stopwatch.StartNew();
+        while (
+            !await ValkeyCommandTracing.Trace("SET", GroupCreationLockKey, () =>
+                db.StringSetAsync(
+                    GroupCreationLockKey,
+                    token,
+                    GroupCreationLockExpiry,
+                    When.NotExists
+                )
+            )
+        )
+        {
+            if (waited.Elapsed >= GroupCreationLockExpiry)
+            {
+                throw new TimeoutException(
+                    $"The lock {GroupCreationLockKey} was not acquired within {GroupCreationLockExpiry}."
+                );
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+        }
+        return token;
+    }
+
+    private async Task ReleaseGroupCreationLock(IDatabase db, string token)
+    {
+        // Only delete the lock if it is still ours; it may have expired and been taken by another run.
+        var transaction = db.CreateTransaction();
+        transaction.AddCondition(Condition.StringEqual(GroupCreationLockKey, token));
+        _ = transaction.KeyDeleteAsync(GroupCreationLockKey);
+        await ValkeyCommandTracing.Trace("MULTI", GroupCreationLockKey, () =>
+            transaction.ExecuteAsync()
+        );
+    }
+
+    private async Task<StreamGroupInfo[]> GetGroups(IDatabase db) =>
+        await ValkeyCommandTracing.Trace("XINFO GROUPS", _streamName, () =>
+            db.StreamGroupInfoAsync(_streamName)
+        );
+
+    /// <summary>
+    /// The oldest entry the group has not acknowledged: its oldest pending entry, or else the first entry after
+    /// the last one delivered to it.
+    /// </summary>
+    private async Task<StreamId> FirstEntryNeededBy(IDatabase db, StreamGroupInfo group)
+    {
+        if (group.PendingMessageCount == 0)
+        {
+            return StreamId.Parse(group.LastDeliveredId ?? StreamId.Zero.ToString()).Next();
+        }
+        var pending = await ValkeyCommandTracing.Trace("XPENDING", _streamName, () =>
+            db.StreamPendingAsync(_streamName, group.Name)
+        );
+        return pending.PendingMessageCount == 0
+            ? StreamId.Parse(group.LastDeliveredId ?? StreamId.Zero.ToString()).Next()
+            : StreamId.Parse(pending.LowestPendingMessageId.ToString());
+    }
+
+    /// <summary>
+    /// Whether the stream has an entry in [<paramref name="from"/>, <paramref name="toExclusive"/>).
+    /// </summary>
+    private async Task<bool> HasEntriesBetween(IDatabase db, StreamId from, StreamId toExclusive)
+    {
+        if (from >= toExclusive)
+        {
+            return false;
+        }
+        var entries = await ValkeyCommandTracing.Trace("XRANGE", _streamName, () =>
+            db.StreamRangeAsync(_streamName, from.ToString(), toExclusive.Previous().ToString(), 1)
+        );
+        return entries.Length > 0;
+    }
+
+    private async Task<long> TrimBefore(IDatabase db, StreamId minId, string lockToken)
+    {
+        // Trim only while the lock is still ours: once it expired, consumer groups may have been created since the
+        // cut-off was computed.
+        var transaction = db.CreateTransaction();
+        transaction.AddCondition(Condition.StringEqual(GroupCreationLockKey, lockToken));
+        var trim = transaction.StreamTrimByMinIdAsync(
+            _streamName,
+            minId.ToString(),
+            useApproximateMaxLength: false
+        );
+        if (
+            !await ValkeyCommandTracing.Trace("MULTI", _streamName, () =>
+                transaction.ExecuteAsync()
+            )
+        )
+        {
+            throw new TimeoutException(
+                $"The lock {GroupCreationLockKey} expired before stream {_streamName} was trimmed; nothing was trimmed."
+            );
+        }
+        var deleted = await trim;
+        _logger.LogInformation(
+            "Trimmed {DeletedCount} entries before {MinId} from stream {StreamName}",
+            deleted,
+            minId.ToString(),
+            _streamName
+        );
+        return deleted;
+    }
+
     // Must match IConstants.Stream.DeadLetterQueueName / DeadLetterQueueMigratedKey / RedriveLockKey in the
     // Arbeidstilsynet.Receiver NuGet package. The hash tag keeps them in the stream's cluster slot.
     private string DeadLetterQueueName(string consumerName) =>
@@ -316,6 +471,9 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
 
     private string RedriveLockKey(string consumerName) =>
         $"{{{_streamName}}}:redrive-lock:{consumerName}";
+
+    // Must match IConstants.Stream.GroupCreationLockKey in the Arbeidstilsynet.Receiver NuGet package.
+    private string GroupCreationLockKey => $"{{{_streamName}}}:group-creation-lock";
 
     private async Task<HashSet<string>> GetPendingIds(IDatabase db, string consumerName)
     {
@@ -340,7 +498,7 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             {
                 return ids;
             }
-            minId = FormatId(NextId(ParseId(page[^1].MessageId.ToString())));
+            minId = StreamId.Parse(page[^1].MessageId.ToString()).Next().ToString();
         }
     }
 
@@ -358,7 +516,7 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             {
                 return count;
             }
-            minId = FormatId(NextId(ParseId(page[^1].Id.ToString())));
+            minId = StreamId.Parse(page[^1].Id.ToString()).Next().ToString();
         }
     }
 
@@ -375,18 +533,4 @@ internal class ValkeyConsumerGroupService : IConsumerGroupService
             pendingMessageCount
         );
     }
-
-    private static (ulong Ms, ulong Seq) ParseId(string id)
-    {
-        var parts = id.Split('-');
-        return (ulong.Parse(parts[0]), ulong.Parse(parts[1]));
-    }
-
-    private static string FormatId((ulong Ms, ulong Seq) id) => $"{id.Ms}-{id.Seq}";
-
-    private static (ulong Ms, ulong Seq) PreviousId((ulong Ms, ulong Seq) id) =>
-        id.Seq > 0 ? (id.Ms, id.Seq - 1) : (id.Ms - 1, ulong.MaxValue);
-
-    private static (ulong Ms, ulong Seq) NextId((ulong Ms, ulong Seq) id) =>
-        id.Seq < ulong.MaxValue ? (id.Ms, id.Seq + 1) : (id.Ms + 1, 0);
 }

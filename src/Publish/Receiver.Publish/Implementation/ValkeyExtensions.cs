@@ -10,39 +10,70 @@ namespace Arbeidstilsynet.Receiver.Implementation;
 
 internal static class ValkeyExtensions
 {
+    private static readonly TimeSpan MaxGroupCreationRetryDelay = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Creates the consumer group at the start of the stream if it doesn't exist. The group is only created while
+    /// the receiver's stream retention doesn't hold <see cref="IConstants.Stream.GroupCreationLockKey"/>; otherwise
+    /// retention could trim entries the new group still needs. Waits for retention to finish if it does.
+    /// </summary>
     public static async Task EnsureConsumerGroupExists(
         this Valkey.Glide.IDatabase database,
         string streamName,
-        string groupName
+        string groupName,
+        CancellationToken cancellationToken = default
     )
     {
-        if (
-            !await ValkeyCommandTracing.Trace("EXISTS", streamName, () =>
-                database.KeyExistsAsync(streamName)
-            )
-            || (
-                await ValkeyCommandTracing.Trace("XINFO GROUPS", streamName, () =>
-                    database.StreamGroupInfoAsync(streamName)
-                )
-            ).All(x => x.Name != groupName)
-        )
+        var retryDelay = TimeSpan.FromMilliseconds(100);
+        while (!await database.ConsumerGroupExists(streamName, groupName))
         {
+            var transaction = database.CreateTransaction();
+            transaction.AddCondition(
+                Valkey.Glide.Condition.KeyNotExists(IConstants.Stream.GroupCreationLockKey)
+            );
+            var create = transaction.StreamCreateConsumerGroupAsync(
+                streamName,
+                groupName,
+                Valkey.Glide.StreamPosition.Beginning
+            );
             try
             {
-                await ValkeyCommandTracing.Trace("XGROUP CREATE", streamName, () =>
-                    database.StreamCreateConsumerGroupAsync(
-                        streamName,
-                        groupName,
-                        Valkey.Glide.StreamPosition.Beginning
+                if (
+                    await ValkeyCommandTracing.Trace("MULTI", streamName, () =>
+                        transaction.ExecuteAsync()
                     )
-                );
+                )
+                {
+                    await create;
+                    return;
+                }
             }
             catch (Exception e) when (e.Message.Contains("BUSYGROUP", StringComparison.Ordinal))
             {
                 // Another replica created the group meanwhile.
+                return;
             }
+
+            await Task.Delay(retryDelay, cancellationToken);
+            retryDelay = TimeSpan.FromTicks(
+                Math.Min(retryDelay.Ticks * 2, MaxGroupCreationRetryDelay.Ticks)
+            );
         }
     }
+
+    private static async Task<bool> ConsumerGroupExists(
+        this Valkey.Glide.IDatabase database,
+        string streamName,
+        string groupName
+    ) =>
+        await ValkeyCommandTracing.Trace("EXISTS", streamName, () =>
+            database.KeyExistsAsync(streamName)
+        )
+        && (
+            await ValkeyCommandTracing.Trace("XINFO GROUPS", streamName, () =>
+                database.StreamGroupInfoAsync(streamName)
+            )
+        ).Any(x => x.Name == groupName);
 
     /// <summary>
     /// Consumes notifications from a Redis stream and processes them using the provided consumer.

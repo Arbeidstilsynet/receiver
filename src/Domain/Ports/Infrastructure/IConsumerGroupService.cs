@@ -47,4 +47,14 @@ public interface IConsumerGroupService
         string targetConsumerName,
         CancellationToken cancellationToken = default
     );
+
+    /// <summary>
+    /// Deletes the stream entries added before <paramref name="olderThan"/> that every consumer group has
+    /// acknowledged. Pending and undelivered entries, and everything after them, are kept. Dead-letter queues are
+    /// not touched. Idempotent: the cut-off is computed from the current group state on every call.
+    /// </summary>
+    Task<StreamTrimResult> TrimAcknowledged(
+        DateTimeOffset olderThan,
+        CancellationToken cancellationToken = default
+    );
 }

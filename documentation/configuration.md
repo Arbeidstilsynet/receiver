@@ -8,6 +8,7 @@
 | API__Cors__AllowCredentials                                      | no       | false                                                                                 |
 | Domain__AllowOnlyRegisteredApps                                  | no       | true                                                                                  |
 | Domain__RequireAltinnDeletionOnUnsubscribe                       | no       | true                                                                                  |
+| Domain__StreamRetention                                          | no****   | 90.00:00:00                                                                           |
 | Infrastructure__MaskinportenConfiguration__IntegrationId         | yes*     |                                                                                       |
 | Infrastructure__MaskinportenConfiguration__CertificatePrivateKey | yes*     |                                                                                       |
 | Infrastructure__MaskinportenConfiguration__CertificateChain      | yes*     |                                                                                       |
@@ -39,6 +40,10 @@ source). `TracesEndpoint` additionally enables the Valkey GLIDE client's native 
 `http(s)://` or `file://`), whose spans are **not** linked to the request traces until
 [valkey-glide-csharp#162](https://github.com/valkey-io/valkey-glide-csharp/issues/162) is resolved, so keep it
 unset for now. `TracesSamplePercentage` (0-100) defaults to 1.
+
+\**** How long acknowledged melding notifications stay on the Valkey stream before the nightly retention job
+deletes them (`d.hh:mm:ss`, default 90 days). `00:00:00` disables retention. See
+[Stream retention](architecture.md#stream-retention).
 
 ## Optional configuration for local Altinn tests
 

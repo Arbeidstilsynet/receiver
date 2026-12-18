@@ -42,6 +42,12 @@ public interface IConstants
         /// <param name="consumerName">The consumer (group) name.</param>
         public static string RedriveLockKey(string consumerName) =>
             $"{{{StreamName}}}:redrive-lock:{consumerName}";
+
+        /// <summary>
+        /// The key the receiver's stream retention holds while it reads the consumer groups and trims the stream.
+        /// Consumer groups are only created while it does not exist, so retention never misses a new group.
+        /// </summary>
+        internal const string GroupCreationLockKey = $"{{{StreamName}}}:group-creation-lock";
     }
 
     /// <summary>
