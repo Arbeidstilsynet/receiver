@@ -251,7 +251,7 @@ jobs:
 
       - name: Generate SBOM and sign NAIS image
         if: inputs.image-published == false
-        uses: nais/attest-sign@537dde3388f9cc7712a0c98a21e9d10fccbca8aa # v2
+        uses: nais/attest-sign@bece265856c9d92fb8fe768aa178594adc64558e # v2
         with:
           image_ref: ${{ steps.nais_image_ref.outputs.image_repo }}:${{ needs.setup.outputs.version }}@${{ steps.nais_build_push.outputs.digest }}
 
