@@ -277,7 +277,7 @@ jobs:
 
       - name: Create GitHub Release
         if: inputs.release-published == false
-        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           tag_name: "${{ needs.setup.outputs.name }}@${{ needs.setup.outputs.version }}"
           name: "${{ needs.setup.outputs.name }} v${{ needs.setup.outputs.version }}"
